@@ -23,8 +23,8 @@ import re
 import sys
 
 HOME = os.path.expanduser("~")
-BANK = os.path.join(HOME, "Desktop/协作/梗.md")
-USED = os.path.join(HOME, "Desktop/协作/梗_已用.md")
+BANK = os.path.join(HOME, "Desktop/Hermes/协作/梗.md")
+USED = os.path.join(HOME, "Desktop/Hermes/协作/梗_已用.md")
 MAX_LINES_DEFAULT = 40
 
 

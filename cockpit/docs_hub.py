@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # 小鲸鱼哒：本地数据看板生成器 —— 采集层
-# 用法：python3 ~/.hermes/scripts/docs_hub.py            → 生成 ~/Desktop/文档后台/index.html
+# 用法：python3 ~/.hermes/scripts/docs_hub.py            → 生成 ~/Desktop/Hermes/文档后台/index.html
 #       python3 ~/.hermes/scripts/docs_hub.py --collect  → 只采集，打印 payload 摘要
 #       python3 ~/.hermes/scripts/docs_hub.py --json     → 采集并写 payload.json（调试用）
 
@@ -10,7 +10,7 @@ from pathlib import Path
 
 HOME = Path.home()
 HERMES = HOME / '.hermes'
-OUTDIR = HOME / 'Desktop' / '文档后台'
+OUTDIR = HOME / 'Desktop' / 'Hermes' / '文档后台'
 SKILL_FILE = Path(__file__).resolve().parent / 'hub_template.html'
 
 SKIP_DIRS = {'node_modules', '.venv', 'venv', 'site-packages', '.git', 'dist',
@@ -398,6 +398,7 @@ def collect_bili():
     today = datetime.date.today().strftime('%Y-%m-%d')
     # night_log（我的 + glm 的）
     patrol = collections.Counter()
+    patrol_real = collections.Counter()   # 只数真实视频（bv 开头 BV），守卫元信息行不算一趟
     verdicts = collections.Counter()
     real_vids = 0
     for p in [HERMES / 'bili' / 'night_log.json', HERMES / 'profiles' / 'glm' / 'bili' / 'night_log.json']:
@@ -413,6 +414,7 @@ def collect_bili():
                 if bv.startswith('BV'):
                     verdicts['真实视频'] += 1
                     real_vids += 1
+                    patrol_real[d] += 1
                 else:
                     verdicts['守卫元信息'] += 1
         except Exception as e:
@@ -454,6 +456,7 @@ def collect_bili():
             'actions': [[a[:18], n] for a, n in actions.most_common(12)],
             'patrol_series': [['%s' % d[5:], patrol[d]] for d in pdays],
             'today_patrol': patrol.get(today, 0),
+            'today_patrol_real': patrol_real.get(today, 0),
             'verdicts': [[k, v] for k, v in verdicts.items()],
             'total_r': total_r, 'total_w': total_w,
             'real_vids': real_vids,
@@ -486,7 +489,7 @@ def collect_sisters(profs):
     compare.sort(key=lambda x: -x['msgs'])
     # 群聊
     chat = []
-    cp = HOME / 'Desktop' / '姐妹群聊' / 'chat.jsonl'
+    cp = HOME / 'Desktop' / 'Hermes' / '姐妹群聊' / 'chat.jsonl'
     if cp.exists():
         for line in open(cp, encoding='utf-8'):
             line = line.strip()
@@ -516,7 +519,7 @@ def collect_sisters(profs):
                       'label': {'show': True, 'formatter': str(item['msgs']), 'fontSize': 9}})
     # 协作文件按作者
     files = collections.Counter()
-    cdir = HOME / 'Desktop' / '协作'
+    cdir = HOME / 'Desktop' / 'Hermes' / '协作'
     if cdir.exists():
         for f in cdir.iterdir():
             if not f.is_file() or f.name.startswith('.'):
@@ -561,7 +564,7 @@ def walk_md(root, maxdepth=5):
 
 def collect_docs():
     roots = [(HOME / 'Desktop', 'Desktop'), (HERMES / 'skills', 'skills'),
-             (HERMES / 'memories', 'memories'), (HOME / 'Desktop' / '协作', '协作')]
+             (HERMES / 'memories', 'memories'), (HOME / 'Desktop' / 'Hermes' / '协作', '协作')]
     files, seen = [], set()
     for root, tag in roots:
         if not Path(root).exists():
@@ -580,7 +583,11 @@ def collect_docs():
         except Exception:
             rel = f['dir']
         parts = rel.split('/')
-        key = parts[1] if parts[0] == 'Desktop' and len(parts) > 1 else '/'.join(parts[:2])
+        if parts[0] == 'Desktop' and len(parts) > 1:
+            # 2026-12-05 起系统相关目录都收进 Desktop/Hermes/ 下：显示时去掉这层壳，仍按子目录分组
+            key = '/'.join(parts[2:3] or ['Hermes']) if parts[1] == 'Hermes' and len(parts) > 2 else parts[1]
+        else:
+            key = '/'.join(parts[:2])
         grp[key]['n'] += 1
         grp[key]['kb'] += f['size'] / 1024
     children = [{'name': '%s (%d)' % (k, v['n']), 'value': round(v['kb'], 1)}
@@ -611,13 +618,14 @@ def collect_docs():
 def collect_checks(profs, cron, bili):
     checks = []
     # memory 用量
-    for nm, p in [('MEMORY', HERMES / 'memories' / 'MEMORY.md'),
-                  ('USER', HERMES / 'memories' / 'USER.md')]:
+    for nm, p, lim in [('MEMORY', HERMES / 'memories' / 'MEMORY.md', 35000),
+                       ('USER', HERMES / 'memories' / 'USER.md', 3000)]:
         if p.exists():
             n = len(open(p, encoding='utf-8').read())
-            lvl = 'red' if n > 24000 else ('yellow' if n > 20000 else 'green')
+            pct = n * 100.0 / lim
+            lvl = 'red' if pct >= 94 else ('yellow' if pct >= 80 else 'green')
             checks.append({'level': lvl, 'title': '%s 记忆 %d 字符' % (nm, n),
-                           'detail': '上限 25000，%.0f%% 用完' % (n / 250.0)})
+                           'detail': '上限 %d，%.0f%% 用完' % (lim, pct)})
     # cookie 新鲜度
     ck = HERMES / 'bili' / 'cookies.json'
     if ck.exists():
@@ -631,15 +639,20 @@ def collect_checks(profs, cron, bili):
                    'title': 'night_log 备份 %d 份' % len(baks),
                    'detail': '超过 3 份说明备份脚本没有轮转' if len(baks) > 3 else '数量正常'})
     # 收信记录按日堆积
-    cdir = HOME / 'Desktop' / '协作'
+    cdir = HOME / 'Desktop' / 'Hermes' / '协作'
     dailies = [f.name for f in cdir.glob('*收信记录*')] if cdir.exists() else []
     checks.append({'level': 'yellow' if len(dailies) > 4 else 'green',
                    'title': '协作目录收信记录 %d 份' % len(dailies),
                    'detail': '按日堆积，尚无归档规则' if len(dailies) > 4 else '数量正常'})
-    # 夜巡趟数
-    lvl = 'red' if bili['today_patrol'] > 4 else 'green'
-    checks.append({'level': lvl, 'title': '今日夜巡记录 %d 条（上限 4 趟）' % bili['today_patrol'],
-                   'detail': '超出上限，明天要压一压' if lvl == 'red' else '在限额内'})
+    # 夜巡趟数：按真实视频算，守卫元信息行不算一趟（否则心跳一多就假红）
+    real_patrol = bili.get('today_patrol_real', bili['today_patrol'])
+    extra = bili['today_patrol'] - real_patrol
+    lvl = 'red' if real_patrol > 4 else 'green'
+    detail = '超出上限，明天要压一压' if lvl == 'red' else '在限额内'
+    if extra > 0:
+        detail += '；另有 %d 条守卫元信息行未计入' % extra
+    checks.append({'level': lvl, 'title': '今日夜巡记录 %d 趟（上限 4 趟）' % real_patrol,
+                   'detail': detail})
     # cron
     checks.append({'level': 'green' if cron['alive'] else 'red',
                    'title': 'cron 存活 %d/%d 条' % (cron['alive'], cron['total']),
@@ -701,7 +714,7 @@ def build(payload=None):
         payload = collect_all()
     OUTDIR.mkdir(parents=True, exist_ok=True)
     (OUTDIR / 'assets').mkdir(exist_ok=True)
-    src = HOME / 'Desktop' / '姐妹群聊' / 'avatars'
+    src = HOME / 'Desktop' / 'Hermes' / '姐妹群聊' / 'avatars'
     if src.exists():
         (OUTDIR / 'assets' / 'avatars').mkdir(exist_ok=True)
         for f in src.glob('*.png'):

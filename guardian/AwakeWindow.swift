@@ -36,7 +36,7 @@ let kQQPort: UInt16 = 3001
 let kHubPort: UInt16 = 8788
 let kHubURL = "http://127.0.0.1:8788/"
 let kHubLabel = "com.hermes.docs-hub"
-let kHubHTML = NSHomeDirectory() + "/Desktop/文档后台/index.html"
+let kHubHTML = NSHomeDirectory() + "/Desktop/Hermes/文档后台/index.html"
 let kHubScript = NSHomeDirectory() + "/.hermes/scripts/docs_hub.py"
 let kHubPython = "/opt/homebrew/bin/python3"
 var kHubStatus = "检测中…"
@@ -45,7 +45,7 @@ var kHubStatus = "检测中…"
 let kSistersPort: UInt16 = 8770
 let kSistersURL = "http://127.0.0.1:8770/"
 let kSistersLabel = "com.hermes.sisters-chat"
-let kSistersDir = NSHomeDirectory() + "/Desktop/姐妹群聊"
+let kSistersDir = NSHomeDirectory() + "/Desktop/Hermes/姐妹群聊"
 var kSistersStatus = "检测中…"      // 子菜单里那行详细状态
 var kSistersShort = "检测中…"       // 父项标题后缀，不点开也看得到
 /// 改入口这一步只有它有 TCC 授权，菜单只能请它代劳
@@ -955,7 +955,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     appendLog("SISTERS_OPEN\tfail\t(kickstart failed)")
                     let a = NSAlert()
                     a.messageText = "群聊服务起不来"
-                    a.informativeText = "试过 launchctl kickstart \(kSistersLabel)，8770 还是没人应答。\n可以手动跑：~/Desktop/姐妹群聊/启动.command"
+                    a.informativeText = "试过 launchctl kickstart \(kSistersLabel)，8770 还是没人应答。\n可以手动跑：~/Desktop/Hermes/姐妹群聊/启动.command"
                     a.addButton(withTitle: "好")
                     a.runModal()
                 }
