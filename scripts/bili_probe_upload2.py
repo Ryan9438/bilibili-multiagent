@@ -16,6 +16,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bili_log import log_op, why_from_argv  # noqa: E402
+from net_guard import fetch_checked  # noqa: E402  出口请求边界
 
 CK_PATH = os.path.expanduser((os.environ.get("BILI_HOME", "~/.hermes/bili") + "/cookies.json"))
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -30,7 +31,7 @@ def req(url, cookie, method="GET", headers=None, data=None, timeout=30):
     h.update(headers or {})
     r = urllib.request.Request(url, data=data, headers=h, method=method)
     try:
-        with urllib.request.urlopen(r, timeout=timeout) as resp:
+        with fetch_checked(r, timeout=timeout) as resp:
             return resp.status, resp.read().decode(errors="replace")
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode(errors="replace")

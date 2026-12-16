@@ -20,8 +20,9 @@
 import datetime
 import os
 import sys
+from pathlib import Path
 
-LOG_PATH = os.path.expanduser("~/Desktop/B站账号操作日志.md")
+LOG_PATH = str(Path.home() / "Desktop" / "B站账号操作日志.md")
 
 HEADER = """# B站账号操作日志
 
@@ -41,11 +42,32 @@ def _cell(text):
     return s if s else "-"
 
 
+def _log_file():
+    """固定日志路径：只允许落在 ~/Desktop 下，拒绝 .. 与越界。"""
+    if ".." in Path(LOG_PATH).parts:
+        raise ValueError("unsafe log path")
+    p = Path(LOG_PATH).expanduser().resolve()
+    desktop = (Path.home() / "Desktop").resolve()
+    if desktop != p.parent and desktop not in p.parents:
+        raise ValueError("log path outside Desktop")
+    return p
+
+
 def _ensure_file():
-    if not os.path.exists(LOG_PATH):
-        os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
-        with open(LOG_PATH, "w", encoding="utf-8") as f:
-            f.write(HEADER)
+    p = _log_file()
+    if not p.exists():
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(HEADER, encoding="utf-8")
+
+
+def _append_line(line):
+    """把一行写进固定日志（路径校验集中在 _log_file）。"""
+    p = _log_file()
+    if not p.exists():
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(HEADER, encoding="utf-8")
+    with p.open("a", encoding="utf-8") as f:
+        f.write(line)
 
 
 def why_from_argv(default=None):
@@ -73,14 +95,12 @@ def _account_label():
 
 def log_op(kind, action, target, why=None, result=""):
     """追加一行操作记录。kind: 读 / 写。动作列带人格前缀，区分是哪个号。"""
-    _ensure_file()
     ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     reason = why or os.environ.get("BILI_WHY") or "⚠️ 未标注原因（脚本直调）"
     line = "| {} | {} | [{}] {} | {} | {} | {} |\n".format(
         ts, _cell(kind), _account_label(), _cell(action), _cell(target), _cell(reason), _cell(result)
     )
-    with open(LOG_PATH, "a", encoding="utf-8") as f:
-        f.write(line)
+    _append_line(line)
     return line
 
 

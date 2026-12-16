@@ -21,8 +21,13 @@ import os
 import sys
 import time
 import urllib.request
+from pathlib import Path
 
-sys.path.insert(0, os.path.expanduser("~/.hermes/scripts"))
+for _p in (os.path.expanduser("~/.hermes/scripts"),
+           os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "scripts"))):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+from net_guard import fetch_checked_local  # noqa: E402
 try:
     from bili_guard import judge  # noqa: E402
     HAVE_GUARD = True
@@ -66,7 +71,7 @@ def d1(text, model="d1", timeout=60):
     req = urllib.request.Request(URL, data=body,
                                  headers={"Content-Type": "application/json"})
     t0 = time.time()
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with fetch_checked_local(req, timeout=timeout) as r:
         o = json.loads(r.read().decode())
     a = o["answers"]["kind"]
     return {"level": a["choice"], "conf": round(a.get("confidence") or 0, 2),
@@ -140,8 +145,12 @@ def main():
         print(f"\n延迟 中位 {lat[len(lat)//2]}ms 最大 {lat[-1]}ms；输入 token 合计 "
               f"{sum(r['tokens'] or 0 for r in rows)}，输出恒为 0")
 
-    out = os.path.expanduser("~/.hermes/cache/scratch/d1_probe_out.json")
-    json.dump(rows, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    out = Path(os.path.expanduser("~/.hermes/cache/scratch/d1_probe_out.json"))
+    if ".." in out.parts:
+        sys.exit("unsafe out path")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out = out.resolve()
+    out.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
     print("结果已存", out)
     return 0
 

@@ -32,6 +32,7 @@ import os
 import sys
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 
 BILI_HOME = os.path.expanduser(os.environ.get("BILI_HOME", "~/.hermes/bili"))
 CACHE = os.path.join(BILI_HOME, "watch_last.txt")
@@ -47,11 +48,15 @@ def load_state():
 
 
 def save_state(st):
-    tmp = STATE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(st, f)
+    base = Path(BILI_HOME).expanduser()
+    if ".." in base.parts:
+        raise ValueError("unsafe BILI_HOME")
+    base = base.resolve()
+    target = base / "backlog_guard_state.json"
+    tmp = base / "backlog_guard_state.json.tmp"
+    tmp.write_text(json.dumps(st), encoding="utf-8")
     os.chmod(tmp, 0o600)
-    os.replace(tmp, STATE)
+    os.replace(tmp, target)
 
 
 def pending_ids():

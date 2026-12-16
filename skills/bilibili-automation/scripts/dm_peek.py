@@ -14,6 +14,13 @@ import os
 import sys
 import time
 import urllib.request
+from pathlib import Path
+
+for _p in (os.path.expanduser("~/.hermes/scripts"),
+           os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "scripts"))):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+from net_guard import fetch_checked  # noqa: E402
 
 HOME = os.environ.get("BILI_HOME", os.path.expanduser("~/.hermes/bili"))
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -21,8 +28,14 @@ UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
 
 
 def load_home(home):
-    with open(os.path.join(home, "cookies.json")) as f:
-        ck = json.load(f)
+    base = Path(home).expanduser()
+    if ".." in base.parts:
+        raise ValueError("unsafe BILI_HOME")
+    base = base.resolve()
+    cookie_file = base / "cookies.json"
+    if cookie_file.parent != base:
+        raise ValueError("cookie path escapes base")
+    ck = json.loads(cookie_file.read_text(encoding="utf-8"))
     ckstr = "; ".join(f"{k}={v}" for k, v in ck.items() if isinstance(v, str))
     return ck, ckstr
 
@@ -33,7 +46,7 @@ def get(url, ckstr):
         "Referer": "https://message.bilibili.com/",
         "User-Agent": UA,
     })
-    with urllib.request.urlopen(req, timeout=20) as r:
+    with fetch_checked(req, timeout=20) as r:
         return json.loads(r.read().decode())
 
 

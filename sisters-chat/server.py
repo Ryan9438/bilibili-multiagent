@@ -17,6 +17,7 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import urlparse
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -52,8 +53,10 @@ def read_epoch():
 
 
 def write_epoch(n):
-    with open(EPOCH_PATH, "w", encoding="utf-8") as f:
-        f.write(str(n))
+    p = Path(EPOCH_PATH).expanduser()
+    if ".." in p.parts:
+        raise ValueError("unsafe epoch path")
+    p.resolve().write_text(str(n), encoding="utf-8")
 
 
 def current_session_name():
@@ -236,11 +239,15 @@ def patch_message(mid, **fields):
         for m in msgs:
             if m.get("id") == mid:
                 m.update(fields)
-        tmp = LOG_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
+        p = Path(LOG_PATH).expanduser()
+        if ".." in p.parts:
+            raise ValueError("unsafe log path")
+        p = p.resolve()
+        tmp = p.parent / (p.name + ".tmp")
+        with tmp.open("w", encoding="utf-8") as f:
             for m in msgs:
                 f.write(json.dumps(m, ensure_ascii=False) + "\n")
-        os.replace(tmp, LOG_PATH)
+        os.replace(tmp, p)
 
 
 # ---------------- 广播（SSE） ----------------
@@ -678,9 +685,13 @@ class Handler(BaseHTTPRequestHandler):
             if ext not in (".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic"):
                 ext = ".png"
             stored = "img-%d-%s%s" % (int(time.time()), uuid.uuid4().hex[:6], ext)
-            os.makedirs(IMG_DIR, exist_ok=True)
-            with open(os.path.join(IMG_DIR, stored), "wb") as f:
-                f.write(blob)
+            img_dir = Path(IMG_DIR).expanduser()
+            if ".." in img_dir.parts or "/" in stored or "\\" in stored or stored in (".", ".."):
+                self._json({"error": "bad path"}, 400)
+                return
+            img_dir = img_dir.resolve()
+            img_dir.mkdir(parents=True, exist_ok=True)
+            (img_dir / stored).write_bytes(blob)
             # 只存盘不入群——等主人按 Enter 再一起发
             self._json({"ok": True, "file": stored})
         elif path == "/api/switch":

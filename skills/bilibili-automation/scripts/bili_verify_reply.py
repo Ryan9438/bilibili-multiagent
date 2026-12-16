@@ -12,6 +12,12 @@ import os
 import sys
 import urllib.request
 
+for _p in (os.path.expanduser("~/.hermes/scripts"),
+           os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "scripts"))):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+from net_guard import fetch_checked  # noqa: E402  出口请求边界
+
 CK = os.path.expanduser("~/.hermes/bili/cookies.json")
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36")
@@ -20,7 +26,7 @@ UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
 def get(url, cookie):
     r = urllib.request.Request(url, headers={"Cookie": cookie, "User-Agent": UA,
                                              "Referer": "https://www.bilibili.com/"})
-    with urllib.request.urlopen(r, timeout=25) as resp:
+    with fetch_checked(r, timeout=25) as resp:
         return json.loads(resp.read().decode())
 
 

@@ -8,6 +8,7 @@
 原部署经验：凭证留在 .env，能力靠实测不打听。缺什么直接说缺什么，不静默降级。
 """
 import json, os, re, subprocess, sys, time, base64
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROBE_FILE = os.path.join(HERE, "provider_probe.json")
@@ -130,8 +131,10 @@ def main():
     if len(ok) >= 2:
         result["warnings"].append("你有多组 provider：可在 config/roles.yaml 的槽位里配 fallback 链")
 
-    with open(PROBE_FILE, "w", encoding="utf-8") as f:
-        json.dump(result, f, ensure_ascii=False, indent=2)
+    probe_path = Path(PROBE_FILE)
+    if ".." in probe_path.parts:
+        die("unsafe probe path")
+    probe_path.resolve().write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
 
     if "--json" in sys.argv:
         print(json.dumps(result, ensure_ascii=False, indent=2)); return

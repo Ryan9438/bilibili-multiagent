@@ -22,11 +22,13 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bili_log import log_op  # noqa: E402  桌面操作日志
 from bili_guard import judge  # noqa: E402  静态风险预筛
+from net_guard import fetch_checked  # noqa: E402  出口请求边界
 
 CK = os.path.expanduser((os.environ.get("BILI_HOME", "~/.hermes/bili") + "/cookies.json"))
 SEEN_PATH = os.path.expanduser((os.environ.get("BILI_HOME", "~/.hermes/bili") + "/seen_msgs.json"))
@@ -43,18 +45,24 @@ UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
 # ---------- 状态文件 ----------
 
 def _atomic_write(path, text, mode=0o600):
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
+    p = Path(path).expanduser()
+    if ".." in p.parts:
+        raise ValueError("unsafe path")
+    p = p.resolve()
+    tmp = p.parent / (p.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
     os.chmod(tmp, mode)
-    os.replace(tmp, path)
+    os.replace(tmp, p)
 
 
 def load_json(path, default):
-    if os.path.exists(path):
+    p = Path(path).expanduser()
+    if ".." in p.parts:
+        return default
+    p = p.resolve()
+    if p.exists():
         try:
-            with open(path, encoding="utf-8") as f:
-                return json.load(f)
+            return json.loads(p.read_text(encoding="utf-8"))
         except Exception:
             pass
     return default
@@ -150,7 +158,7 @@ def get(url, cookie):
         "Referer": "https://message.bilibili.com/",
         "Origin": "https://message.bilibili.com",
     })
-    with urllib.request.urlopen(r, timeout=20) as resp:
+    with fetch_checked(r, timeout=20) as resp:
         return json.loads(resp.read().decode())
 
 

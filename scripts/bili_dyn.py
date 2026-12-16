@@ -30,8 +30,8 @@
 """
 import json
 import os
-import random
 import re
+import secrets
 import sys
 import time
 import urllib.error
@@ -41,6 +41,7 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bili_log import log_op, why_from_argv  # noqa: E402
 from bili_guard import leak_scan  # noqa: E402
+from net_guard import fetch_checked  # noqa: E402  出口请求边界
 
 CK_PATH = os.path.expanduser((os.environ.get("BILI_HOME", "~/.hermes/bili") + "/cookies.json"))
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -81,7 +82,7 @@ def _req(url, cookie, data=None, ctype=None, referer="https://www.bilibili.com/"
         headers["Content-Type"] = ctype
     req = urllib.request.Request(url, data=data, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with fetch_checked(req, timeout=30) as r:
             return json.loads(r.read().decode())
     except urllib.error.HTTPError as e:
         return {"code": e.code, "message": f"HTTP {e.code}", "data": None}
@@ -137,7 +138,7 @@ def create(text, ck, cookie, timer_ts=None):
         "content": {"contents": [{"raw_text": text, "type": 1, "biz_id": ""}]},
         "meta": {"app_meta": {"from": "create.dynamic.web", "mobi_app": "web"}},
         "scene": 1,
-        "upload_id": f"{ME_MID}_{int(time.time())}_{random.randint(1000, 9999)}",
+        "upload_id": f"{ME_MID}_{int(time.time())}_{1000 + secrets.randbelow(9000)}",
         "option": option,
     }}
     return post_json(f"/x/dynamic/feed/create/dyn?csrf={ck['bili_jct']}&platform=web",

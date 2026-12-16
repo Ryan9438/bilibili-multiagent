@@ -26,6 +26,12 @@ import urllib.error
 import urllib.request
 import uuid
 
+for _p in (os.path.expanduser("~/.hermes/scripts"),
+           os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "scripts"))):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+from net_guard import fetch_checked_provider  # noqa: E402
+
 BASE = "https://opencode.ai/zen/go"
 MODELS_URL = BASE + "/v1/models"
 CHAT_URL = BASE + "/v1/chat/completions"
@@ -56,7 +62,7 @@ def _req(url, key, body=None):
         "x-opencode-session": str(uuid.uuid4()),
     })
     try:
-        with urllib.request.urlopen(req, timeout=90) as r:
+        with fetch_checked_provider(req, timeout=90) as r:
             return r.status, r.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode(errors="replace")[:600]

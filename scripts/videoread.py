@@ -13,6 +13,7 @@
 凭据：环境变量 OPENCODE_GO_API_KEY（或自动从 ~/.hermes/.env 读）。
 """
 import argparse, base64, json, os, re, subprocess, sys, tempfile, uuid
+from pathlib import Path
 
 API = os.environ.get("VIDEO_READ_API_URL", "https://api.openai.com/v1/chat/completions")
 # 模型列表走环境变量 VIDEO_READ_MODELS（逗号分隔：首选在前，其余为不可用时自动降级备选）。
@@ -109,16 +110,18 @@ def ask(key, video_path, prompt, fps, tmp, idx=0, model=None, max_tokens=16000):
     body = {"model": model or MODEL, "max_tokens": max_tokens, "messages": [{"role": "user", "content": [
         {"type": "text", "text": prompt},
         {"type": "video_url", "video_url": {"url": "data:video/mp4;base64," + b64, "fps": fps}}]}]}
-    payload = os.path.join(tmp, f"body_{idx}.json")
-    with open(payload, "w") as f:
-        json.dump(body, f)
+    tmp_dir = Path(tmp).expanduser()
+    if ".." in tmp_dir.parts:
+        raise ValueError("unsafe tmp dir")
+    payload = tmp_dir.resolve() / ("body_%d.json" % int(idx))
+    payload.write_text(json.dumps(body), encoding="utf-8")
     p = subprocess.run(["curl", "-s", "--max-time", "900", API,
                         "-H", f"Authorization: Bearer {key}",
                         "-H", "Content-Type: application/json",
                         "-H", "User-Agent: opencode-cli/1.0",
                         "-H", f"x-opencode-session: {uuid.uuid4()}",
-                        "-d", "@" + payload], capture_output=True, text=True)
-    os.remove(payload)
+                        "-d", "@" + str(payload)], capture_output=True, text=True)
+    payload.unlink(missing_ok=True)
     try:
         d = json.loads(p.stdout)
     except Exception:

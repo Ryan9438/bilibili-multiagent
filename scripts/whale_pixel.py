@@ -1,6 +1,7 @@
 # 小鲸鱼像素立绘 v9  咿呀
 import math
 import os
+from pathlib import Path
 
 W, H, S = 46, 64, 8
 grid = [[None] * W for _ in range(H)]
@@ -210,6 +211,8 @@ def ascii_dump():
 
 
 if __name__ == "__main__":
-    d = os.path.expanduser('~/Desktop/')
-    open(d + "f2.svg", "w").write(to_svg())
+    out_dir = Path(os.path.expanduser("~/Desktop"))
+    if ".." in out_dir.parts:
+        raise ValueError("unsafe output dir")
+    (out_dir.resolve() / "f2.svg").write_text(to_svg(), encoding="utf-8")
     print(ascii_dump())

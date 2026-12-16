@@ -21,6 +21,7 @@ import datetime as dt
 import os
 import re
 import sys
+from pathlib import Path
 
 HOME = os.path.expanduser("~")
 BANK = os.path.join(HOME, "Desktop/Hermes/协作/梗.md")
@@ -241,10 +242,13 @@ def cmd_add(args):
     if idx < 0:
         sys.exit("没找到「## 二、」章，别乱插——手工改 %s" % BANK)
     new = text[:idx].rstrip("\n") + "\n\n" + "\n".join(block) + "\n" + text[idx:]
-    tmp = BANK + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(new)
-    os.replace(tmp, BANK)
+    bank_path = Path(BANK).expanduser()
+    if ".." in bank_path.parts:
+        sys.exit("unsafe bank path")
+    bank_path = bank_path.resolve()
+    tmp = bank_path.parent / (bank_path.name + ".tmp")
+    tmp.write_text(new, encoding="utf-8")
+    os.replace(tmp, bank_path)
     print("已追加：%s（回读见下）" % args.title)
     cmd_find(argparse.Namespace(keywords=[args.title], max_lines=20,
                                 used_days=args.used_days))

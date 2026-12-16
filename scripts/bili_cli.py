@@ -18,16 +18,47 @@
 凭据: ~/.hermes/bili/cookies.json (600)
 """
 import hashlib
+import ipaddress
 import json
 import os
+import re
+import socket
 import sys
 import time
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bili_log import log_op, why_from_argv  # noqa: E402  桌面操作日志
 from bili_guard import leak_scan  # noqa: E402  出口过滤
+
+_BILI_DOMAINS = ("bilibili.com", "bilivideo.com", "hdslb.com")
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def safe_bili_url(url):
+    """出口请求边界：https + B站域名白名单 + 解析后公网 IP。返回校验过的 url。"""
+    u = urllib.parse.urlparse(url)
+    if u.scheme != "https":
+        raise ValueError("只允许 https")
+    if u.username or u.password or u.port not in (None, 443):
+        raise ValueError("URL 不允许携带凭据或非 443 端口")
+    host = (u.hostname or "").lower()
+    if not any(host == d or host.endswith("." + d) for d in _BILI_DOMAINS):
+        raise ValueError("目标域名不在白名单: %s" % host)
+    for info in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM):
+        ip = ipaddress.ip_address(info[4][0])
+        if (not ip.is_global or ip.is_private or ip.is_loopback or ip.is_link_local
+                or ip.is_multicast or ip.is_reserved):
+            raise ValueError("目标解析到非公网 IP，已拒绝")
+    return url
+
 
 CK_PATH = os.path.expanduser((os.environ.get("BILI_HOME", "~/.hermes/bili") + "/cookies.json"))
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -41,16 +72,29 @@ MIXIN_TAB = [46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43
 
 
 def load():
-    if not os.path.exists(CK_PATH):
+    p = Path(CK_PATH).expanduser()
+    if ".." in p.parts:
+        sys.exit("unsafe cookie path")
+    if not p.exists():
         sys.exit(f"缺少凭据文件 {CK_PATH}（需要先从浏览器抓一次 cookie）")
-    ck = json.load(open(CK_PATH))
+    ck = json.loads(p.resolve().read_text(encoding="utf-8"))
     # 全量 cookie：缺 b_lsid / buvid_fp / _uuid 等指纹字段会被判可疑请求
     cookie = "; ".join(f"{k}={v}" for k, v in ck.items())
     return ck, cookie
 
 
+def _check_api_path(path):
+    """API 路径只允许固定站内前缀，拒绝 .. 与绝对 URL 注入。"""
+    if not isinstance(path, str) or not path.startswith("/x/"):
+        raise ValueError("unsafe api path")
+    if ".." in path.split("?")[0].split("/") or "://" in path:
+        raise ValueError("unsafe api path")
+    return path
+
+
 def call(path, data=None, cookie=None, referer="https://www.bilibili.com/"):
-    url = API + path
+    path = _check_api_path(path)
+    url = safe_bili_url(API + path)
     body = urllib.parse.urlencode(data).encode() if data else None
     req = urllib.request.Request(url, data=body, headers={
         "Cookie": cookie, "User-Agent": UA, "Referer": referer,
@@ -58,7 +102,8 @@ def call(path, data=None, cookie=None, referer="https://www.bilibili.com/"):
         "Content-Type": "application/x-www-form-urlencoded",
     })
     try:
-        with urllib.request.urlopen(req, timeout=25) as r:
+        opener = urllib.request.build_opener(_NoRedirect)
+        with opener.open(req, timeout=25) as r:
             return json.loads(r.read().decode())
     except urllib.error.HTTPError as e:
         # 412 = B站频控（短时间请求太多）；返回结构化结果，让上层按「未知」处理，别抛栈
@@ -86,9 +131,13 @@ def _wbi_sign(params, mixin):
 
 def _anon(url):
     """不带 cookie 的匿名请求：只有它看得见，才算对外真的可见。"""
+    if not str(url).startswith(API + "/x/") or ".." in str(url).split("?")[0].split("/"):
+        raise ValueError("unsafe anon url")
+    url = safe_bili_url(url)
     req = urllib.request.Request(url, headers={"User-Agent": UA,
                                                "Referer": "https://www.bilibili.com/"})
-    with urllib.request.urlopen(req, timeout=25) as r:
+    opener = urllib.request.build_opener(_NoRedirect)
+    with opener.open(req, timeout=25) as r:
         return json.loads(r.read().decode())
 
 
@@ -123,6 +172,9 @@ def verify_comment(oid, rpid, root, cookie, pages=3):
     anon_visible 三态：True 已对外可见 / False 真的不可见 / **None 检测接口失败**。
     None 绝不能当成「被吞」——那会怂恿人删掉一条其实发成功的评论。
     """
+    oid = int(oid)
+    rpid = int(rpid)
+    root = int(root) if root not in (None, "") else None
     mixin = _mixin_key(cookie)
     state, obj, note = None, None, ""
     for pn in range(1, pages + 1):
@@ -181,9 +233,12 @@ def verify_comment(oid, rpid, root, cookie, pages=3):
 
 
 def to_aid(x, cookie):
-    if str(x).isdigit():
-        return int(x)
-    d = call(f"/x/web-interface/view?bvid={x}", cookie=cookie)
+    s = str(x).strip()
+    if s.isdigit():
+        return int(s)
+    if not re.fullmatch(r"BV[0-9A-Za-z]{10}", s):
+        sys.exit("id 必须是数字 aid 或 BV 号")
+    d = call(f"/x/web-interface/view?bvid={s}", cookie=cookie)
     if d.get("code") != 0 or not d.get("data"):
         sys.exit(f"取 aid 失败: {d.get('code')} {d.get('message')}")
     return d["data"]["aid"]

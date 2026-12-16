@@ -17,6 +17,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bili_log import log_op, why_from_argv  # noqa: E402
+from net_guard import fetch_checked  # noqa: E402  出口请求边界
 
 CK_PATH = os.path.expanduser((os.environ.get("BILI_HOME", "~/.hermes/bili") + "/cookies.json"))
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
@@ -30,7 +31,7 @@ def get(url, cookie, referer="https://member.bilibili.com/", timeout=25):
         "Accept": "application/json, text/plain, */*",
     })
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with fetch_checked(req, timeout=timeout) as r:
             return json.loads(r.read().decode() or "{}")
     except urllib.error.HTTPError as e:
         return {"__http": e.code, "body": e.read().decode()[:400]}
@@ -104,7 +105,7 @@ def main():
             "X-Upos-Auth": pre["auth"], "Content-Type": "application/octet-stream",
         })
         try:
-            with urllib.request.urlopen(req2, timeout=30) as r2:
+            with fetch_checked(req2, timeout=30) as r2:
                 put_ok = f"HTTP {r2.status} {r2.read().decode(errors='replace')[:20]}"
         except Exception as e:
             put_ok = f"{type(e).__name__}"
