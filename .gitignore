@@ -34,6 +34,14 @@ vault/
 platforms/
 weixin/
 bot_relay/
+collaboration/digest/
+collaboration/patrol/
+notifier/apps/
+notifier/icons/
+notifier/outbox/
+notifier/state.json
+notifier/pending.jsonl
+notifier/feedback.jsonl
 
 # ===== 隐私文档（协作原文只留在本地）=====
 collaboration/private/
@@ -41,6 +49,7 @@ collaboration/private/
 memories/
 
 # ===== 常规 =====
+.mimosa/
 __pycache__/
 *.pyc
 .venv/

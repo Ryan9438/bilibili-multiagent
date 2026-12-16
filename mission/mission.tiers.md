@@ -28,6 +28,9 @@
 ## Tier 3 · 守护生态（macOS，可选装配）
 
 - 装 guardian/：菜单栏放行（AwakeWindow）+ `awake_gate.py` 门禁 + launchd 保活；window 是机器属性，多号共用。
+- 关窗刹车（可选）：主动关窗时自动 `cancel` + `pause` 两个 profile 的 B 站 cron（按名字关键词），开窗只恢复自己停掉的那几条（`guardian/README.md`）。
+- 装 notifier/：多身份通知中心（独立 app/头像、夜间静默排队、节流去重、出口过滤、按钮反馈）；mission 第 5 节的「通知栏战报」从这里发出。
+- 定时栏目可选模板：`mission/daily-digest.md`（每日 AI 日报三档）、`mission/hub-patrol-brief.md`（看板巡检简报，配 `scripts/hub_digest.py`）、`mission/column-poem.example.md`（固定栏目示例）。
 - 无 guardian 的平台：`GUARDIAN_MODE=time_window`，按配置时段判断 level，功能等价。
 - 时段表（课表/作息）是**本地隐私文件**，不进仓库；开源版用 `safe_windows.example.md` 模板填虚构作息。
 - 排期纪律：禁区时段（用户睡眠）到期的 one-shot 会被丢掉不补发——所以第 7 节要求 2-3 个候选点；守卫（guard）只核对与补点，不抢跑看片。

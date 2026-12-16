@@ -14,9 +14,9 @@ let kFile = kDir + "/window.json"
 let kLog = kDir + "/history.log"
 let kDefaultMinutes = 30
 
-let kOpenNote = Notification.Name("local.ryanian.awakewindow.open")
-let kCloseNote = Notification.Name("local.ryanian.awakewindow.close")
-let kMenuNote = Notification.Name("local.ryanian.awakewindow.menu")
+let kOpenNote = Notification.Name("local.multiagent.awakewindow.open")
+let kCloseNote = Notification.Name("local.multiagent.awakewindow.close")
+let kMenuNote = Notification.Name("local.multiagent.awakewindow.menu")
 
 // ---- QQ 通道（NapCat + OneBot）一键切换 ----
 // 上线 = 入口切 NapCat + launchd 拉起 + 插件启用 + 网关重启
@@ -244,7 +244,8 @@ func qqSetChannel(online: Bool, completion: @escaping (Bool, String) -> Void) {
 }
 
 // ---- 触发夜巡：点一下就喊人 ----
-let kHermesBin = NSHomeDirectory() + "/.hermes/hermes-agent/.hermes/bin/hermes"
+let kHermesBin = ProcessInfo.processInfo.environment["HERMES_BIN"]
+    ?? NSHomeDirectory() + "/.hermes/hermes-agent/.hermes/bin/hermes"
 let kTriggerCooldown: TimeInterval = 600  // 每个 profile 各自 10 分钟内不重复喊
 let kMinMinutesToTrigger = 10             // 窗口不足 10 分钟不值得起一趟会话
 let kDailyVideoCap = 4                    // 两个号的每日视频上限都是 4（mini_env.sh 里也是 4）
@@ -371,6 +372,133 @@ func triggerAllNightWatch() {
     for t in kNightWatchTargets { triggerNightWatch(target: t) }
 }
 
+// ---- B 站线刹车：「关闭窗口」= 停掉两个 profile 的 B 站 cron ----
+// 只认名字（夜巡 / B站收信心跳 / 补漏守卫 / 今日诗），日报、看板、周检一律不碰。
+// 先 cancel（停正在跑的那趟会话）再 pause（挡住后续调度）。
+// 暂停名单落盘，下次「打开窗口」只恢复名单里的那几条 ——
+// 主人手动停掉的任务永远不在名单里，绝不被这里重新拉起。
+let kBiliPausedFile = kDir + "/bili_paused.json"
+let kBiliCronQueue = DispatchQueue(label: "local.multiagent.awakewindow.bili-cron")
+let kBiliJobKeywords = ["夜巡", "B站收信心跳", "补漏守卫", "今日诗"]
+
+struct BiliJobRef: Codable {
+    let profile: String       // "default" 或 "glm"
+    let id: String
+    let name: String
+}
+
+struct BiliJobState {
+    let ref: BiliJobRef
+    let enabled: Bool
+    let running: Bool
+}
+
+let kBiliJobFiles: [(profile: String, path: String)] = [
+    ("default", NSHomeDirectory() + "/.hermes/cron/jobs.json"),
+    ("glm", NSHomeDirectory() + "/.hermes/profiles/glm/cron/jobs.json"),
+]
+
+func isBiliJob(_ name: String) -> Bool {
+    kBiliJobKeywords.contains { name.contains($0) }
+}
+
+func readJobsFile(_ path: String) -> [[String: Any]] {
+    guard let data = FileManager.default.contents(atPath: path),
+          let obj = try? JSONSerialization.jsonObject(with: data) else { return [] }
+    if let a = obj as? [[String: Any]] { return a }
+    if let d = obj as? [String: Any], let a = d["jobs"] as? [[String: Any]] { return a }
+    return []
+}
+
+/// 两个 profile 里所有 B 站任务（不管开关），带 enabled / running 标记
+func biliJobs() -> [BiliJobState] {
+    var out: [BiliJobState] = []
+    for f in kBiliJobFiles {
+        for j in readJobsFile(f.path) {
+            guard let name = j["name"] as? String, isBiliJob(name),
+                  let id = j["id"] as? String else { continue }
+            let en = (j["enabled"] as? Bool) ?? false
+            let st = (j["state"] as? String) ?? ""
+            out.append(BiliJobState(ref: BiliJobRef(profile: f.profile, id: id, name: name),
+                                    enabled: en, running: st == "running"))
+        }
+    }
+    return out
+}
+
+func loadBiliPausedList() -> [BiliJobRef] {
+    guard let data = FileManager.default.contents(atPath: kBiliPausedFile),
+          let refs = try? JSONDecoder().decode([BiliJobRef].self, from: data) else { return [] }
+    return refs
+}
+
+func saveBiliPausedList(_ refs: [BiliJobRef]) {
+    if let d = try? JSONEncoder().encode(refs) {
+        try? d.write(to: URL(fileURLWithPath: kBiliPausedFile), options: .atomic)
+    }
+}
+
+func runHermesCron(_ verb: String, _ ref: BiliJobRef) -> String {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: kHermesBin)
+    var args: [String] = ref.profile == "default" ? [] : ["-p", ref.profile]
+    args += ["cron", verb, ref.id]
+    p.arguments = args
+    let pipe = Pipe()
+    p.standardOutput = pipe
+    p.standardError = pipe
+    do {
+        try p.run()
+        p.waitUntilExit()
+    } catch {
+        return "spawn failed: \(error.localizedDescription)"
+    }
+    let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+    return out.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+/// 「关闭窗口」时调用：先停正在跑的，再暂停会再起新趟的。
+/// - Parameter sync: CLI 模式要同步跑完再退出；菜单里走后台队列，不卡 UI。
+func pauseBiliCrons(reason: String, sync: Bool = false) {
+    let all = biliJobs()
+    let toPause = all.filter { $0.enabled }
+    // cancel 是幂等的（没在跑就返回 Nothing to cancel），所以对全部 B 站任务都敲一遍，
+    // 不靠 jobs.json 的 state 猜测谁在跑 —— 那个字段和运行时状态不是一回事。
+    let toCancel = all
+    guard !all.isEmpty else {
+        appendLog("BILI_PAUSE\tnothing to do (\(reason))")
+        return
+    }
+    saveBiliPausedList(toPause.map { $0.ref })
+    let work = {
+        for t in toCancel {
+            let out = runHermesCron("cancel", t.ref)
+            appendLog("BILI_CANCEL\t\(t.ref.profile)\t\(t.ref.name)\t\(out)")
+        }
+        for t in toPause {
+            let out = runHermesCron("pause", t.ref)
+            appendLog("BILI_PAUSE\t\(t.ref.profile)\t\(t.ref.name)\t\(out)")
+        }
+        appendLog("BILI_PAUSE_DONE\tpaused=\(toPause.count) canceled=\(toCancel.count)")
+    }
+    if sync { work() } else { kBiliCronQueue.async(execute: work) }
+}
+
+/// 「打开窗口」时调用：只把上次自己停掉的恢复回来，恢复完名单即清空
+func resumeBiliCrons(sync: Bool = false) {
+    let refs = loadBiliPausedList()
+    guard !refs.isEmpty else { return }
+    try? FileManager.default.removeItem(atPath: kBiliPausedFile)
+    let work = {
+        for r in refs {
+            let out = runHermesCron("resume", r)
+            appendLog("BILI_RESUME\t\(r.profile)\t\(r.name)\t\(out)")
+        }
+        appendLog("BILI_RESUME_DONE\t\(refs.count)")
+    }
+    if sync { work() } else { kBiliCronQueue.async(execute: work) }
+}
+
 // ---- 今天的看片配额（读各自的 night_log.json，口径与 bili_quota.py 一致）----
 // 这些标题/动作是「回话、收信」记录，不是看片
 let kMetaTitlePrefixes = ["本次运行元信息", "自发评论", "本次运行", "心跳收信", "心跳"]
@@ -415,6 +543,30 @@ func handleCLIAndMaybeExit() {
                 FileHandle.standardOutput.write("\(t.label): unknown\n".data(using: .utf8)!)
             }
         }
+        exit(0)
+    }
+    // ---- B 站线刹车：命令行入口（测试 / 脚本都能用）----
+    if args.contains("--bili-status") {
+        let jobDicts: [[String: Any]] = biliJobs().map { s -> [String: Any] in
+            ["profile": s.ref.profile, "id": s.ref.id, "name": s.ref.name,
+             "enabled": s.enabled, "running": s.running]
+        }
+        let pausedDicts: [[String: Any]] = loadBiliPausedList().map { r -> [String: Any] in
+            ["profile": r.profile, "id": r.id, "name": r.name]
+        }
+        let dict: [String: Any] = ["jobs": jobDicts, "paused_by_window": pausedDicts]
+        if let d = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys]),
+           let s = String(data: d, encoding: .utf8) {
+            FileHandle.standardOutput.write((s + "\n").data(using: .utf8)!)
+        }
+        exit(0)
+    }
+    if args.contains("--bili-pause") {
+        pauseBiliCrons(reason: "cli", sync: true)
+        exit(0)
+    }
+    if args.contains("--bili-resume") {
+        resumeBiliCrons(sync: true)
         exit(0)
     }
     // ---- 文档后台：命令行入口（快捷指令 / 终端 / Hermes 都能用）----
@@ -478,7 +630,7 @@ func handleCLIAndMaybeExit() {
     }
     if args.contains("--extend"), let i = args.firstIndex(of: "--extend"),
        i + 1 < args.count, let m = Int(args[i + 1]), m > 0 {
-        dc.postNotificationName(Notification.Name("local.ryanian.awakewindow.extend"),
+        dc.postNotificationName(Notification.Name("local.multiagent.awakewindow.extend"),
                                 object: nil, userInfo: ["minutes": m], deliverImmediately: true)
         FileHandle.standardOutput.write("posted extend \(m)m\n".data(using: .utf8)!)
         exit(0)
@@ -562,7 +714,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             b.target = self
             b.action = #selector(handleClick(_:))
             b.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            b.imagePosition = .noImage
+            b.imagePosition = .imageLeft
         }
 
         // 外部触发口：监听 distributed notification
@@ -577,7 +729,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dc.addObserver(forName: kMenuNote, object: nil, queue: .main) { [weak self] _ in
             self?.showMenu()
         }
-        dc.addObserver(forName: Notification.Name("local.ryanian.awakewindow.extend"),
+        dc.addObserver(forName: Notification.Name("local.multiagent.awakewindow.extend"),
                        object: nil, queue: .main) { [weak self] n in
             let m = (n.userInfo?["minutes"] as? Int) ?? 10
             self?.extendWindow(byMinutes: m)
@@ -638,6 +790,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func openWindow(minutes: Int) {
         commitWindow(until: Date().addingTimeInterval(Double(minutes) * 60),
                      labelMinutes: minutes, verb: "OPEN")
+        // 上次关窗时替主人停掉的 B 站任务，开窗就还回去
+        resumeBiliCrons()
     }
 
     /// 在现有剩余时间上继续累加（右键 +10）
@@ -663,6 +817,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try? data.write(to: URL(fileURLWithPath: kFile), options: .atomic)
         }
         if wasOpen { appendLog("CLOSE\t\(reason)") }
+        // 主动关窗 = 收工：把 B 站线按下去（到期自动关不算，那只是防睡眠结束）
+        if wasOpen, reason != "expired" { pauseBiliCrons(reason: reason) }
         refresh()
     }
 
@@ -694,8 +850,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func refresh() {
         guard let b = statusItem.button else { return }
+        // 图标：鲸鱼模板图（见 WhaleIcon.swift），跟着菜单栏深浅自动反色
+        if b.image == nil {
+            b.image = whaleMenuIcon()
+            b.imageScaling = .scaleProportionallyDown
+        }
         func setTitle(_ text: String, dim: Bool) {
-            let color: NSColor = dim ? .tertiaryLabelColor : .labelColor
+            let color: NSColor = dim ? .secondaryLabelColor : .labelColor
+            b.imagePosition = text.isEmpty ? .imageOnly : .imageLeft
             b.attributedTitle = NSAttributedString(
                 string: text,
                 attributes: [
@@ -706,10 +868,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if let m = remainingMinutes(), m > 0 {
             b.appearsDisabled = false
-            setTitle("🐋 \(m)m", dim: false)
+            b.alphaValue = 1.0
+            setTitle(" \(m)m", dim: false)
             b.toolTip = "醒着窗口开启中 · 剩余 \(m) 分钟"
         } else {
-            setTitle("🐋", dim: true)
+            // 未登记：图标略压暗但保持清楚可读，不挂文字
+            b.appearsDisabled = false
+            b.alphaValue = 0.85
+            setTitle("", dim: true)
             b.toolTip = "未登记 · 点一下说「我接下来 30 分钟不合盖」"
         }
     }
@@ -778,9 +944,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 menu.addItem(qi)
             }
         }
+        // B 站线刹车：关窗会全停，开窗只恢复「关窗时自己停的」
+        let bj = biliJobs()
+        let nEnabled = bj.filter { $0.enabled }.count
+        let nPausedByUs = loadBiliPausedList().count
+        let biliText: String
+        if nPausedByUs > 0 {
+            biliText = "B站任务 · \(nPausedByUs) 条被关窗暂停 · 开窗恢复"
+        } else if nEnabled > 0 {
+            biliText = "B站任务 · \(nEnabled) 条在跑 · 关窗全停"
+        } else {
+            biliText = "B站任务 · 全部停用中"
+        }
+        let biliItem = NSMenuItem(title: biliText, action: nil, keyEquivalent: "")
+        biliItem.isEnabled = false
+        menu.addItem(biliItem)
         menu.addItem(.separator())
-
-        // QQ 通道（NapCat / OneBot）：一键上下线
+        let qqRoot = NSMenuItem(title: "QQ 通道", action: nil, keyEquivalent: "")
         let qqRoot = NSMenuItem(title: "QQ 通道", action: nil, keyEquivalent: "")
         let qqSub = NSMenu()
         let napcat = qqUsesNapCat()

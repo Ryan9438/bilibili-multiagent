@@ -28,3 +28,35 @@ cron:
 
 memory:
   # 跨会话恒定事实进 memory；单条消息/当天排期/一次性状态进 night_log 等临时文件
+  memory_char_limit: 35000   # 周检脚本 scripts/memory_watch.py 按这个上限算占用比例
+  user_char_limit: 3000
+
+# ---- 可选：按 profile 委派子代理（需 Hermes >= 0.22.5 + 官方插件 advanced-delegation）----
+delegation:
+  backend: profile_routes
+  backends:
+    profile_routes:
+      profiles:
+        - name: main            # 你的 profile 名（和 profiles/<name>/ 对应）
+          description: 主执行：创作、站内操作、跨 profile 调度统管
+        - name: reviewer
+          description: 长代码文件、逐行审阅、逻辑推演
+        - name: planner
+          description: 规划、审稿、写清单
+        # 描述写给人看也写给模型看；原始 provider / key / 端点不会进工具参数
+
+# ---- 可选：本地 TTS provider（command 型；示例为 Qwen3-TTS + MLX 壳脚本）----
+# 搭好 tts-lab 参考音频与模型后，把 tts_local_qwen3.py 包成命令式 provider：
+# tts:
+#   provider: local-tts
+#   providers:
+#     local-tts:
+#       type: command
+#       command: python3 scripts/tts_local_qwen3.py --text-file {input_path} --out {output_path} --voice {voice}
+#       output_format: wav
+#       voice: cn:demo_ref
+#       timeout: 600
+
+# ---- 可选：多 profile 共用一个 gateway（官方支持多路复用）----
+gateway:
+  multiplex_profiles: true

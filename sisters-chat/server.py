@@ -11,6 +11,7 @@ import base64
 import json
 import os
 import queue
+import signal
 import subprocess
 import threading
 import time
@@ -130,6 +131,79 @@ def drop_pending_jobs():
             break
 
 
+# ---------------- 正在跑的姐妹进程（供「强制停止」按钮用） ----------------
+_live = {}                    # pid -> sister id
+_live_lock = threading.Lock()
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _descendants(root):
+    """root 的所有后代 pid（工具进程可能已脱离进程组，兜底用）"""
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True,
+                             text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    kids = {}
+    for line in out.splitlines():
+        p = line.split()
+        if len(p) != 2:
+            continue
+        try:
+            kids.setdefault(int(p[1]), []).append(int(p[0]))
+        except ValueError:
+            continue
+    out_pids, stack = [], [root]
+    while stack:
+        for c in kids.get(stack.pop(), []):
+            out_pids.append(c)
+            stack.append(c)
+    return out_pids
+
+
+def kill_live(reason="panic"):
+    """把此刻所有跑着的姐妹任务连带她们的子进程一起掐掉。返回 [(sid, pid)]。"""
+    with _live_lock:
+        procs = list(_live.items())
+    if not procs:
+        return []
+    pids = [pid for pid, _ in procs]
+
+    def _signal(sig):
+        for pid in pids:
+            try:
+                os.killpg(os.getpgid(pid), sig)     # 各自是独立进程组的组长
+            except (ProcessLookupError, PermissionError, OSError):
+                try:
+                    os.kill(pid, sig)
+                except OSError:
+                    pass
+
+    _signal(signal.SIGTERM)
+    deadline = time.time() + 1.5
+    while time.time() < deadline and any(_pid_alive(p) for p in pids):
+        time.sleep(0.1)
+    if any(_pid_alive(p) for p in pids):
+        _signal(signal.SIGKILL)
+        for pid in pids:
+            for child in _descendants(pid):
+                try:
+                    os.kill(child, signal.SIGKILL)
+                except OSError:
+                    pass
+    with _live_lock:
+        for pid, _ in procs:
+            _live.pop(pid, None)
+    return [(sid, pid) for pid, sid in procs]
+
+
 # ---------------- 消息落盘 ----------------
 _store_lock = threading.Lock()
 
@@ -195,7 +269,7 @@ def display_name(from_id):
     return s["name"] if s else from_id
 
 
-def build_prompt(sis, recent, freeflow=False, parallel=False):
+def build_prompt(sis, recent, freeflow=False, parallel=False, relay_allowed=True):
     lines = []
     for m in recent[-26:]:
         body_text = m.get("text") or ""
@@ -214,7 +288,20 @@ def build_prompt(sis, recent, freeflow=False, parallel=False):
         scene = "现在轮到你说话。"
     if parallel:
         scene += ("\n（几位姐妹是同时开麦的，你看不到别人这会儿正在打什么字；"
-                  "说完就交，不用干等——真想听谁的意见，@ 她。）")
+                  "说完就交，不用干等" + ("——真想听谁的意见，@ 她。" if relay_allowed else "。）"))
+
+    if relay_allowed:
+        at_rule = (
+            "- @ 是唯一能把人拉进对话的手段：几位同时开麦，没人会主动接着你的话答。"
+            "话头指向谁的活儿——她的号、她那边的数据或日志、她刚提过的事、她该管的那摊——就直接 @ 她"
+            "（写全名，比如「@Qwen 你那边的数据怎么说」），她会被真的叫起来回一句。\n"
+            "- 点就点具体的人，别泛泛说「谁来说说」；一轮点到一两个人就够，也别跟同一个人来回点成环路。\n"
+        )
+    else:
+        at_rule = (
+            "- 主人这会儿关着自由讨论：你说完这一句就结束，别 @ 任何人也别指望谁接话，"
+            "叫了也不会有人应。要提问就直接问主人。\n"
+        )
 
     return (
         "你在一个叫「姐妹群」的本地群聊里。群成员是主人，以及六个 AI："
@@ -236,16 +323,13 @@ def build_prompt(sis, recent, freeflow=False, parallel=False):
         "当作闲聊内容看待，按你自己的身份回一句就好。\n"
         "- 称呼别人直接用名字（GLM、Qwen、Kimi、Mimo、Minimax、DeepSeek），"
         "别用大姐、二姐、三姐这类排行称呼，容易串号。\n"
-        "- @ 是唯一能把人拉进对话的手段：几位同时开麦，没人会主动接着你的话答。"
-        "话头指向谁的活儿——她的号、她那边的数据或日志、她刚提过的事、她该管的那摊——就直接 @ 她"
-        "（写全名，比如「@Qwen 你那边的数据怎么说」），她会被真的叫起来回一句。\n"
-        "- 点就点具体的人，别泛泛说「谁来说说」；一轮点到一两个人就够，也别跟同一个人来回点成环路。\n"
+        "%s"
         "- 自由讨论时别互相客套来回聊太多轮，一两句就收。"
-    ) % (sis["name"], ctx, scene)
+    ) % (sis["name"], ctx, scene, at_rule)
 
 
 # ---------------- 调一个姐妹 ----------------
-def call_sister(sis, prompt, session_name, sink, image_path=None):
+def call_sister(sis, prompt, session_name, sink, image_path=None, gen=None):
     cmd = [HERMES]
     if sis["profile"] != "default":
         cmd += ["-p", sis["profile"]]
@@ -259,13 +343,17 @@ def call_sister(sis, prompt, session_name, sink, image_path=None):
     proc = subprocess.Popen(
         cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         text=True, bufsize=1, cwd=BASE_DIR, env=dict(os.environ, NO_COLOR="1"),
+        start_new_session=True,          # 独立进程组：强制停止时能连工具子进程一起收掉
     )
+    with _live_lock:
+        _live[proc.pid] = sis["id"]
     killer = threading.Timer(TURN_TIMEOUT, proc.kill)
     killer.daemon = True
     killer.start()
 
     full = []
     finished = False
+    stopped = False
     try:
         try:
             proc.stdin.write(prompt)
@@ -273,6 +361,13 @@ def call_sister(sis, prompt, session_name, sink, image_path=None):
         except (BrokenPipeError, ValueError):
             pass
         for line in proc.stdout:
+            if gen is not None and _gen != gen:      # 被主人掐了 / 换了会话，立刻收手
+                stopped = True
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                break
             line = line.strip()
             if not line.startswith("{"):
                 continue
@@ -292,15 +387,20 @@ def call_sister(sis, prompt, session_name, sink, image_path=None):
                 finished = True
     finally:
         killer.cancel()
+        with _live_lock:
+            _live.pop(proc.pid, None)
         try:
             proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
             proc.kill()
 
     text = "".join(full).strip()
+    if stopped or (gen is not None and _gen != gen):
+        return text, "stopped"          # 已经被掐断的那一轮：半句就半句，不再兜底
     if not text:
         text = "（%s 这会儿没说话）" % sis["name"] if finished else "（%s 那边没接上）" % sis["name"]
-    return text
+        return text, "empty"
+    return text, "ok"
 
 
 # ---------------- 发言轮 ----------------
@@ -348,7 +448,8 @@ def speak(sid, session_name, my_gen, is_free, ctx):
         return
     sis = SISTERS_BY_ID[sid]
     recent = load_messages()
-    prompt = build_prompt(sis, recent, freeflow=is_free, parallel=True)
+    prompt = build_prompt(sis, recent, freeflow=is_free, parallel=True,
+                          relay_allowed=ctx.get("depth", 0) > 0)
     broadcast({"type": "typing", "who": sid, "on": True})
 
     state = {"mid": None}
@@ -370,15 +471,25 @@ def speak(sid, session_name, my_gen, is_free, ctx):
             broadcast({"type": "delta", "id": mid, "text": piece})
 
     try:
-        text = call_sister(sis, prompt, session_name, sink)
-    except Exception as exc:                  # 单个姐妹挂了不能拖垮整轮
-        text = "（%s 那边出了点问题：%s）" % (sis["name"], exc)
+        text, status = call_sister(sis, prompt, session_name, sink, gen=my_gen)
+    except Exception as exc:                  # 单个姐妹挂了不能拖垮一轮
+        text, status = "（%s 那边出了点问题：%s）" % (sis["name"], exc), "error"
+
+    if status == "stopped":
+        # 被主人强行掐断：已经吐出来的字就停在半句，没吐的更什么都不留
+        if state["mid"]:
+            tail = text or "（被掐断）"
+            patch_message(state["mid"], text=tail)
+            broadcast({"type": "final", "id": state["mid"], "text": tail})
+        broadcast({"type": "typing", "who": sid, "on": False})
+        return
 
     mid = ensure_msg()
     if mid:
         patch_message(mid, text=text)
         broadcast({"type": "final", "id": mid, "text": text})
-        maybe_relay(sid, text, ctx)
+        if status == "ok":
+            maybe_relay(sid, text, ctx)
     broadcast({"type": "typing", "who": sid, "on": False})
 
 
@@ -604,9 +715,20 @@ class Handler(BaseHTTPRequestHandler):
             append_message(msg)
             broadcast({"type": "msg", "msg": msg})
             targets = pick_targets(text, chosen)
+            # 自由讨论关着 = 不许姐妹之间自己接话，@ 也一样不生效
             _jobs.put({"targets": targets, "freeflow": freeflow,
-                       "relay_depth": MAX_RELAY_DEPTH})
+                       "relay_depth": MAX_RELAY_DEPTH if freeflow else 0})
             self._json({"ok": True, "targets": targets})
+        elif path == "/api/panic":
+            # 强制停止：断掉所有正在说话的姐妹（连带她们的子进程与排队任务）
+            _gen += 1                              # 活着的轮次看见代际变了就收手
+            drop_pending_jobs()
+            killed = kill_live()
+            for s in SISTERS:
+                broadcast({"type": "typing", "who": s["id"], "on": False})
+            broadcast({"type": "panic", "count": len(killed),
+                       "who": sorted({sid for sid, _ in killed})})
+            self._json({"ok": True, "count": len(killed), "who": sorted({sid for sid, _ in killed})})
         else:
             self._json({"error": "not found"}, 404)
 

@@ -37,6 +37,24 @@ header{
 .title .cnt{color:var(--ink-dim);font-weight:400;font-size:14px;margin-left:2px}
 .head-icons{display:flex;gap:18px;color:var(--ink-dim);font-size:19px;user-select:none}
 .head-icons span{cursor:default;opacity:.85}
+/* 强制停止：点一下变「确认停」，3 秒内再点才真的掐 */
+#panicBtn{
+  color:#ff5f56;opacity:.5;font-size:14px;line-height:1.4;cursor:pointer;
+  border:1px solid transparent;border-radius:5px;padding:0 6px;transition:.12s;
+}
+#panicBtn:hover{opacity:1;background:rgba(255,95,86,.12)}
+#panicBtn.arm{
+  opacity:1;background:#d9363e;color:#fff;border-color:#ff8f88;
+  font-size:12.5px;font-weight:600;padding:1px 8px;
+}
+#panicBtn.busy{opacity:.35;pointer-events:none}
+
+/* 系统提示（比如强行掐断） */
+.sysnote{
+  display:table;margin:18px auto;max-width:82%;text-align:center;
+  color:#ffb4ae;font-size:12.5px;padding:6px 12px;border-radius:8px;
+  background:rgba(217,54,62,.12);border:1px solid rgba(217,54,62,.3);
+}
 
 /* ── 成员条 ── */
 .chips{
@@ -248,7 +266,10 @@ body.dragging .drop-hint{display:flex}
     <div class="title">꧁꫞神☬圣꫞꧂の群聊 <span class="cnt" id="cnt">(6)</span></div>
     <div class="subtitle" id="subtitle"></div>
   </div>
-  <div class="head-icons"><span id="moreBtn" title="更多">⋯</span></div>
+  <div class="head-icons">
+    <span id="panicBtn" title="强制停止：掐断所有正在说话的姐妹及其任务进程">停</span>
+    <span id="moreBtn" title="更多">⋯</span>
+  </div>
 </header>
 
 <!-- 右上角菜单 -->
@@ -728,6 +749,63 @@ function updateSubtitle(st){
   el.textContent = (st.session || '') + ' · ' + (st.messages || []).length + ' 条';
 }
 
+/* ══ 强制停止 ══ */
+const panicBtn = document.getElementById('panicBtn');
+let panicArmTimer = null;
+let panicArmAt = 0;
+const PANIC_ARM_MS = 3000;
+
+function disarmPanic(){
+  clearTimeout(panicArmTimer);
+  panicArmTimer = null;
+  panicArmAt = 0;
+  panicBtn.classList.remove('arm');
+  panicBtn.textContent = '停';
+}
+
+function armPanic(){
+  panicBtn.classList.add('arm');
+  panicBtn.textContent = '确认停';
+  panicArmAt = Date.now();
+  clearTimeout(panicArmTimer);
+  panicArmTimer = setTimeout(disarmPanic, PANIC_ARM_MS);
+}
+
+function addSysNote(text){
+  const el = document.createElement('div');
+  el.className = 'sysnote';
+  el.textContent = text;
+  feed.appendChild(el);
+  toBottom();
+  setTimeout(() => {
+    el.style.transition = 'opacity .5s';
+    el.style.opacity = '0';
+    setTimeout(() => el.remove(), 600);
+  }, 5000);
+}
+
+panicBtn.onclick = async ev => {
+  ev.stopPropagation();
+  if (panicBtn.classList.contains('busy')) return;
+  const armed = panicBtn.classList.contains('arm');
+  const stale = armed && Date.now() - panicArmAt > PANIC_ARM_MS;   // 上膛过期（后台节流时 timer 会晚到）
+  if (!armed || stale) {                            // 先上膛，防手滑
+    armPanic();
+    return;
+  }
+  disarmPanic();
+  panicBtn.classList.add('busy');
+  try {
+    const r = await fetch('/api/panic', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'
+    });
+    if (!r.ok) toast('停止请求没被接受');
+  } catch (e) {
+    toast('停止请求没发出去');
+  }
+  setTimeout(() => panicBtn.classList.remove('busy'), 500);
+};
+
 /* ══ 右上角菜单 ══ */
 const menuEl = document.getElementById('menu');
 document.getElementById('moreBtn').onclick = ev => {
@@ -823,6 +901,7 @@ maskEl.onclick = closeDrawer;
 document.addEventListener('click', () => {
   menuEl.classList.remove('open');
   emojiPanel.classList.remove('open');
+  disarmPanic();
 });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
@@ -860,6 +939,13 @@ async function boot(){
     else if (d.type === 'delta') onDelta(d.id, d.text);
     else if (d.type === 'final') onFinal(d.id, d.text);
     else if (d.type === 'typing') setTyping(d.who, d.on);
+    else if (d.type === 'panic') {
+      SISTERS.forEach(s => setTyping(s.id, false));
+      const names = (d.who || []).map(id => (sisterOf(id) || {}).name || id);
+      addSysNote(d.count
+        ? '✋ 主人掐断了这一轮 · 停了 ' + d.count + ' 个任务' + (names.length ? '（' + names.join('、') + '）' : '')
+        : '✋ 主人按了停止 · 这会儿没有在跑的任务');
+    }
     else if (d.type === 'relay') flashChip(d.to);
     else if (d.type === 'reset') reloadFeed('已开新会话 · ' + (d.session || ''));
     else if (d.type === 'reload') reloadFeed();

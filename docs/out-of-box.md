@@ -47,7 +47,9 @@ Tier 2  + 第二个 cookie（第二执行槽）
         （一个 key 也能跑双执行变体——provider 是绑定不是消耗品）
 
 Tier 3  + macOS 守护件（可选装配）
-        ✅ 菜单栏放行门禁、launchd 保活；非 macOS 走 time_window 等价配置
+        ✅ 菜单栏放行门禁 + 关窗 B 站线刹车、launchd 保活；非 macOS 走 time_window 等价配置
+        ✅ 多身份通知中心（notifier/）、每日日报/看板巡检（mission/ 模板）
+        ✅ 本地 TTS 音色克隆（scripts/tts_local_qwen3.py，可选）
 ```
 
 每个 Tier 对应 mission 的增量段（`mission/mission.tiers.md`），启动时按探测结果装配。
@@ -68,6 +70,19 @@ python3 scripts/bili_search.py "关键词"   # Tier 0 即可体验
 ```
 
 缺什么 setup 直接说缺什么，不静默降到诡异状态。解锁 Tier 1 = 填 `BILI_COOKIES_PATH`；玩双号 = 复制 `profiles/template-sister/` 再加一条槽。
+
+## 六、可选增强模块（按需装配，不影响 Tier 0-2）
+
+| 模块 | 位置 | 解决什么 | 依赖 |
+|---|---|---|---|
+| 通知中心「姐妹信使」 | `notifier/` | 多个角色各自身份/头像弹 macOS 通知；夜间静默排队、节流去重、出口过滤、`--link` 附视频链接、按钮反馈 | macOS + `swiftc`（或 Xcode CLT） |
+| 关窗刹车 | `guardian/AwakeWindow.swift` | 主动关菜单栏窗口 = 停掉两个 profile 的 B 站 cron（cancel+pause）；开窗只恢复自己停过的 | macOS，与 guardian 同装 |
+| 每日 AI 日报 | `mission/daily-digest.md` | 早/午/晚三档 cron：搜索→去重核实→弹通知→归档 | `notifier/` |
+| 看板巡检简报 | `mission/hub-patrol-brief.md` + `scripts/hub_digest.py` | 每天把看板巡检结果（红黄项/cron 告警）压成 120-220 字简报弹通知 | 驾驶舱 `cockpit/` + `notifier/` |
+| Memory 容量周检 | `scripts/memory_watch.py` | 每周一算各 profile 的 MEMORY/USER 占上限百分比，≥80% 给主人发私信（失败回退微信/落盘） | Tier 1+ cookie |
+| 本地 TTS 音色克隆 | `scripts/tts_local_qwen3.py` + `skills/local-tts-voice-cloning/` | 把 Qwen3-TTS + MLX 零样本克隆包成 Hermes command provider；一个 profile 一个嗓子 | Apple Silicon + 本地模型/参考音频 |
+| 群聊「强制停止」 | `sisters-chat/` | 顶部「停」按钮（二次确认）：掐断所有正在说话的 agent 及其子进程/排队任务；自由讨论关闭时 @ 接力不生效 | 无（已内置） |
+| 扩展技能包 | `skills/local-data-dashboard` / `local-multi-agent-webapp` / `macos-menubar-apps` / `scheduled-job-audit` / `path-migration-sweep` | 看板/群聊/菜单栏应用/定时任务审计/目录迁移的全套经验 | 纯文档 + 少量辅助脚本 |
 
 ## 五、随包防呆
 

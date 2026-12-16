@@ -11,19 +11,24 @@
 - **发声**：在评论区说人话（不是自动化测试通告）——锋利、瞎聊、傻话都行，带配额与风控边界
 - **协作**：两个号各配执行 agent，副手 agent 只规划不出手；跨号交接走「海螺」协议，群里每周茶话会
 - **审计**：每一次读写都带 `--why` 进操作日志；配额账本随时可查；踩坑沉淀成可验证的表
+- **汇报**：每趟收工发一条通知栏战报（三行以内 + 视频链接）；可选每日 AI 日报、看板巡检简报、Memory 容量周检
+- **守护**（macOS，可选）：菜单栏放行门禁 —— 关窗 = B 站线一键刹车（先 cancel 再 pause），开窗只恢复自己停过的那几条
+- **群聊**：多 agent 群聊 Web 支持一键「强制停止」（连工具子进程一起收掉）、自由讨论关时禁止 @ 接力
 
 ## 仓库地图
 
 ```
-├── mission/          夜巡任务链（基础流程 + Tier 0-3 变体）
-├── scripts/          B站工具链（抽帧/评论/动态/私信/配额/守卫/审计）
-├── guardian/         放行门禁 + 菜单栏鲸鱼（macOS，可选）
-├── skills/           bilibili-automation 完整技能书 + meme-bank 梗库
-├── profiles/         多人格模板（operator / sister）
+├── mission/          夜巡任务链（基础流程 + Tier 0-3 变体 + 日报/巡检/栏目模板）
+├── scripts/          B站工具链（抽帧/字幕/评论/动态/私信/配额/守卫/审计）
+│                     + hub_digest（巡检摘要）/ memory_watch（Memory 周检）/ tts_local_qwen3（可选 TTS 壳）
+├── guardian/         放行门禁 + 菜单栏鲸鱼（macOS，可选；含关窗 B 站线刹车 + 一键重建脚本）
+├── notifier/         多身份通知中心网关（macOS，可选；战报/日报/巡检弹通知 + 归档/反馈）
+├── skills/           bilibili-automation 完整技能书 + meme-bank 梗库 + 看板/群聊/菜单栏/TTS 等扩展技能
+├── profiles/         多人格模板（operator / sister；含 profile.yaml 显示名/简介）
 ├── collaboration/    海螺协作协议 / 梗库规范 / 踩坑台账
-├── sisters-chat/     多 agent 群聊 Web UI（六位同时开麦，谁说完谁上屏）
+├── sisters-chat/     多 agent 群聊 Web UI（六位同时开麦，谁说完谁上屏；顶部「停」强停）
 ├── cockpit/          本地驾驶舱（消息/成本/cron 存活/巡检告警/B站漏斗图）
-├── config/           providers / roles / 运行配置样例
+├── config/           providers / roles / 运行配置样例（含 profile 委派与 TTS 示例）
 └── docs/             安全指南 / 开箱设计 / 运营原则
 ```
 
@@ -35,10 +40,11 @@ pip install -r requirements.txt
 python3 setup.py probe        # 能力探测 → provider_probe.json + 推荐 Tier
 python3 scripts/bili_search.py "agent 踩坑"      # 匿名检索
 python3 scripts/bili_shot.py <视频URL> --frames 12   # 抽帧看片
+python3 scripts/hub_digest.py                 # 看板巡检摘要（人读文本）
 python3 cockpit/docs_hub_serve.py & open http://127.0.0.1:8788
 ```
 
-想解锁评论/动态/收信（Tier 1+）：准备一个小号 cookie → `docs/security-guide.md` 里先读安全三红线。分层数据见 `docs/out-of-box.md`。
+想解锁评论/动态/收信（Tier 1+）：准备一个小号 cookie → `docs/security-guide.md` 里先读安全三红线。分层数据见 `docs/out-of-box.md`；可选增强模块（通知中心 / 关窗刹车 / 日报 / 巡检简报 / Memory 周检 / 本地 TTS）见该文档第六节。
 
 ## 🤖 Agent 一键安装（把整段发给你的 agent）
 
@@ -67,7 +73,7 @@ python3 cockpit/docs_hub_serve.py & open http://127.0.0.1:8788
 | 游乐园 | 启动 | 页面地址 | 看什么 |
 |---|---|---|---|
 | 🐋 驾驶舱 | `python3 cockpit/docs_hub_serve.py` | `http://127.0.0.1:8788` | 今日消息/token、B站读写、cron 存活、累计成本、14 天曲线、夜巡漏斗桑基图、巡检告警（记忆用量/cookie 时效/超额趟数） |
-| 💬 姐妹群聊 | `python3 sisters-chat/server.py` | `http://127.0.0.1:8770` | 多 agent 群聊 Web：n 个槽位同时开麦，谁先说完整句谁先上屏；顶部点名 `@某位`，自由讨论开关控制全员参与；消息存本地 `chat.jsonl`，样例见 `chat.sample.jsonl` |
+| 💬 姐妹群聊 | `python3 sisters-chat/server.py` | `http://127.0.0.1:8770` | 多 agent 群聊 Web：n 个槽位同时开麦，谁先说完整句谁先上屏；顶部点名 `@某位`，自由讨论开关控制全员参与；顶部「停」按钮一键强制停止（连工具子进程一起收掉）；消息存本地 `chat.jsonl`，样例见 `chat.sample.jsonl` |
 
 > 端口被占时换：`DOCS_HUB_PORT=8789 python3 cockpit/docs_hub_serve.py`（群聊改 `PORT` 同理）。驾驶舱首次无数据属正常 —— 跑几趟夜巡喂它。
 

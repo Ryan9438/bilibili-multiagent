@@ -16,6 +16,8 @@
   python3 cron_health.py --quiet              # 只在有死任务时输出
 
 退出码：全部健康 0；存在 PAST / PAUSED / 活的候选点不足 1 条 → 1（可直接给监控用）。
+例外不计入故障：RETIRED_PROFILES 里的退役 profile（名下全 paused 是预期态）、
+MUTED_JOBS 里主人主动暂停的任务（如「姐妹早报」）。
 """
 from __future__ import annotations
 
@@ -26,6 +28,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 HERMES = Path.home() / ".hermes"
+
+# 退役 / 只读副手 profile：名下 cron 全 paused 是预期态（minimax 自 2026-10-23 退役为
+# 小大姐线的只读副手，7 条任务全部 pause），不该报成「死任务」，也不参与候选点判定。
+RETIRED_PROFILES = {"minimax"}
+
+# 主人主动喊停、不该报成故障的任务（按名字匹配）。目前只有「姐妹早报」：
+# 2026-11-15 23:00 主人说「早报还是算了，那个时候我大概关着电脑」→ pause。
+# 哪天要恢复早报，把名字从这里删掉，让它重新参与判定。
+MUTED_JOBS = {"姐妹早报"}
 
 
 def jobs_path(profile: str | None) -> Path:
@@ -102,6 +113,8 @@ def main() -> int:
             bad += 1
             continue
         alive = 0
+        retired = label in RETIRED_PROFILES
+        has_dead = False
         lines: list[str] = []
         for j in jobs:
             name = j.get("name") or j.get("id") or "?"
@@ -111,10 +124,18 @@ def main() -> int:
             if verdict == "ALIVE":
                 alive += 1
             elif verdict in ("PAST", "PAUSED"):
-                bad += 1
+                if retired:
+                    note = f"{note} · 退役预期" if note else "退役预期"
+                elif name in MUTED_JOBS:
+                    note = f"{note} · 主人主动暂停" if note else "主人主动暂停"
+                else:
+                    bad += 1
+                    has_dead = True
             lines.append(f"  {verdict:9s} {name[:26]:28s} {j.get('schedule_display') or j.get('schedule',{}).get('display',''):28s} {note or ''}")
         alive_by_profile[label] = alive
-        if lines and not (a.quiet and not any("PAST" in l or "PAUSED" in l for l in lines)):
+        if retired and a.quiet:
+            continue
+        if lines and not (a.quiet and not has_dead):
             print(f"[{label}] 活着 {alive} 条 · 共 {len(lines)} 行")
             print("\n".join(lines))
 
@@ -122,6 +143,9 @@ def main() -> int:
         print("\n候选点数（叫「夜巡」的活任务）：")
         for prof in profiles:
             label = prof or "default"
+            if label in RETIRED_PROFILES:
+                print(f"  {label:10s} 退役·不参与候选点判定")
+                continue
             try:
                 n = sum(1 for j in load_jobs(prof)
                         if "夜巡" in (j.get("name") or "") and classify(j, now)[0] == "ALIVE")

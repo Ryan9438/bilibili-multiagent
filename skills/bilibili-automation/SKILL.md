@@ -27,15 +27,34 @@ metadata:
 - 要往用户 B站账号里写东西（稍后再看、私信、动态）
 - 任何需要 B站登录态的自动化
 
-不适用：纯字幕转录、整片下载归档（另找下载类技能）。
+不适用：整片下载归档（另找下载类技能）。纯字幕转录现在能做了，见〇·〇。
 
-三条能力线，按需取用（可组合：抓帧读懂 + 塞进用户账号）：
+四条能力线，按需取用（可组合：先取字幕 + 抽帧补画面 + 塞进用户账号）：
 
 | 想做的事 | 手段 | 要登录态? |
 |---|---|---|
+| **看视频讲了什么，尤其口播/课件/PPT** | **先取 CC 字幕**（`scripts/bili_subtitle.py`），没有才退到下面两条 | 是 |
 | 看视频画面内容、做内容摘要 | `bili_shot.py` 抽帧 + 视觉分析 | 否 |
 | 往用户账号塞东西（稍后再看等） | `bili_cli.py` + cookie | 是 |
 | 公开数据（热门/排行/搜索） | `api.bilibili.com/x/web-interface/*` | 否 |
+
+## 〇·〇、先取 CC 字幕（看片最便宜的路径，第一顺位）
+
+看片第一步不是抽帧，是问「这条稿件有没有 CC 字幕」。有就先把字幕拉下来读：几 KB 纯文本、自带时间轴、逐字准确，比抽帧（常漏页、要烧视觉）和 videoread（几万 token）都便宜。
+
+```bash
+python3 ~/.hermes/skills/media/bilibili-automation/scripts/bili_subtitle.py BV163xB6zEwF [--out /tmp/sub.txt]
+```
+
+实测：5 分 46 秒的课件型视频 → 86 条字幕、2547 字，一屏读完就是全片骨架；后面再按它定位该补哪几页画面。
+
+判据与坑：
+
+- **`B.call(path, cookie=cks)` 必须传 `load()` 返回的拼好的 cookie 串**：不传（`cookie=None`）会把 `None` 塞进请求头，直接 `TypeError: expected string or bytes-like object`——看着像脚本坏了，其实是漏参，重试一百次也一样。查字幕、查 view 都要带。
+- **`data.subtitle.subtitles` 为空 = 这条稿件没有 CC 字幕**（UP 没传或没开放），不是接口坏了；此时退到 videoread / 抽帧，别无脑重试。
+- **字幕 JSON 在 `aisubtitle.hdslb.com`**，下载要带 `Referer: https://www.bilibili.com/`；URL 上的 `auth_key` 有时效，拿到就当场下。
+- **字幕只有台词，不含语气、BGM、停顿**——听感类需求仍要另接转写。字幕里说「画面里还有示例」的片（教学/课件类常见），按下面「抽帧」那节的页码核对法补画面。
+- **简介里若有 `agent-video-manifest`，那是作者写给 Agent 的阅读顺序**（如 `order: [subtitle, video, audio]`、`subtitle: [zh]`），照它走比猜省事；这类「给 Agent 看的」视频往往字幕就是全文，画面只是示意，别用抽帧替代读字。
 
 ## 〇、整段看视频（`videoread.py`，M3.1 Flash 直传，2026-10 实测）
 
@@ -84,6 +103,9 @@ python3 ~/.hermes/scripts/bili_shot.py <URL|BV号> --frames 24 --quality 360 --o
 
 **每次 `vision_analyze` 不是「我看见了」，是让一个视觉模型转述一遍**（本 profile 的 provider 拒收 tool-result 里的图片，固定走文字摘要降级）：一张图 ≈ 5–10 秒，且细节有损——贴得近的字会被读串。所以别拿视觉输出当逐字证据：要抄数字/表格/字幕就回读单帧，看不清就 `region` 裁一小块再问一次，而不是加帧数或换大拼图（像素进不去，加料只是多花一轮）。机制与自己这套 provider 的判据见 `hermes-agent` 技能里那篇 image-vision-routing（图像路由参考）。
 
+- **画面右上角有页码（`16 / 33` 这类）时，它就是覆盖率检查工具**：`--mode uniform --frames 20` 对 33 页幻灯片**必然漏页**（实测漏掉第 26、28 页两张示例页）。做法是抽完先读一两张单帧确认页码规则，数出覆盖到哪几页；缺的页按字幕时间轴定位，下一次 720p 全片（这类纯图文片 5 分钟只有 2MB），用 `ffmpeg -ss <秒> -i x.mp4 -frames:v 1 -q:v 2 -y p.jpg` 逐点精确补取，比反复重跑 `bili_shot.py` 快得多。**别拿「抽了 N 帧」当「看完了」自报**——页数对不上就是没看完。
+- **多张单帧要并行发，别一张一轮**：4–6 个 `vision_analyze` 挤在同一个 assistant turn 里发出去，实测比串行省 3–5 倍时间；单帧小图（10–20KB）从没超时过，超时的总是 sheet。
+
 **读图顺序：先看 `sheet.jpg` 再挑单帧。** 拼图按时间顺序（默认 4 列）铺满全片，一次调用就能读出叙事结构、认出片头/片尾/演播室-vs-外拍切换，还能顺带抄出画面字幕。只有需要看清小字、UI 细节、人物表情时才回读具体 `frame_XX.jpg`——逐帧读 20 多张是纯浪费。
 
 长视频（30 分钟级）360p 全片 + 24 帧场景抽帧 + 拼图，实测十几秒跑完（ffmpeg 吃多核）。不要因为「视频很长」就降级到只抽片段。
@@ -93,6 +115,28 @@ python3 ~/.hermes/scripts/bili_shot.py <URL|BV号> --frames 24 --quality 360 --o
 **凭据静默失效（接口回 `-101 账号未登录`）不等于账号异常**，通常是 `cookies.json` 里那份 SESSDATA 过期，而本机 Chrome 里还留着有效的一份（2026-10-25 实测：同一条 @ 消息十分钟前还能用这份 cookie 读 `msgfeed`，再发评论就 -101，稳定复现三次）。续命流程，**Chrome 正在前台运行时也做得到**：
 
 1. `bili_cli.py check` 连试 3 次（间隔几秒），稳定 `-101` 才动手；单次失败可能是抖动。
+1.5 **先查真 Chrome 那份有没有变新——这是最快、最不用求人的自愈路径（2026-11-07 实测）**：SESSDATA 过期了，但只要主人自己在这段时间里正常登录过 B站（哪怕不是为你重登），真 Chrome 的 Cookies 库里就躺着一份新的。查元数据（不打印值）：
+
+   ```bash
+   sqlite3 -readonly ~/Library/Application\ Support/Google/Chrome/Default/Cookies \
+     "select name,datetime(creation_utc/1000000-11644473600,'unixepoch','localtime') from cookies where name='SESSDATA' and host_key='.bilibili.com';"
+   ls -l ~/.hermes/bili/cookies.json
+   ```
+
+   若 SESSDATA 的 creation 比 `cookies.json` 的 mtime 新 → **不必请任何人重登**，直接把真 Chrome 的库同步进 hermes 副本再走 CDP 抓取：
+
+   ```bash
+   # ① 清 stale SingletonLock（先 readlink 出 pid，ps -p 确认已死；进程还在就等它退）
+   rm -f ~/.hermes/browser-profile/chrome/Singleton{Lock,Cookie,Socket}
+   # ② 一致快照（Chrome 正在跑也能做，只读源）
+   sqlite3 -readonly ~/Library/Application\ Support/Google/Chrome/Default/Cookies \
+     ".backup ~/.hermes/cache/scratch/chrome-real-cookies-sync.db"
+   # ③ 覆盖 hermes 副本的 Cookies（先备份旧的），顺手清 Journal/WAL
+   cp -f ~/.hermes/cache/scratch/chrome-real-cookies-sync.db ~/.hermes/browser-profile/chrome/Default/Cookies
+   rm -f ~/.hermes/browser-profile/chrome/Default/Cookies-{journal,wal,shm}
+   ```
+
+   然后 `browser_exec(local=true, session='<新名字>')` → 绝对 URL 打 `nav` 确认 `isLogin=true` + mid 正确 →`Network.getAllCookies` 按第 3 步合并写回 → `cdp('Browser.close')` → `check` 核对 mid。**必须换新 session 名**（同名 session 会复用旧浏览器进程，读到的是替换前的库）；`Browser.close` 后要等 2–3 秒确认 `ps aux | grep "[h]ermes/browser-profile"` 归零再替换文件，否则会被运行中的进程把库写回去。若 SESSDATA 的 creation **比 cookies.json 还旧**，这条路无效——那才是真的只能请主人在浏览器重登。
 2. `browser_exec(local=true, session='<名字>')` → `new_tab('https://www.bilibili.com')` → **先在浏览器上下文里** `fetch('/x/web-interface/nav')` 确认 `isLogin=true`、`mid` 是目标号（浏览器那份也可能是废的，别假定新）。
    **先看 nav 的 `isLogin` 再决定写不写**：浏览器那份可能和文件里那份同时失效（2026-11-04 实测：`nav` 回 `code=-101 / isLogin=false`，但 `DedeUserID` 还在、SESSDATA 长 222——键齐不等于活）。此时**不要合并写回**，那只是把同一个废 token 复制一遍；也别去翻 Edge 副本指望另一个浏览器还活着（本机 Edge 里只有小大姐号 mid=1110000000000003），只能请主人在浏览器里重登小号，再重抓。
 3. 同一个 `browser_exec` 调用里读完就写：`json` 读旧文件 → `merged = dict(old); merged.update(新键)` → `chmod 600` 写回。**不要把 cookie 值打印到对话、日志或终端**，只打印键数/SESSDATA 长度/mid。
@@ -169,9 +213,9 @@ B站用户可以随时改显示名，**mid 不变**。任何回读里 `author.na
 hermes -p <name> -z "<任务全文>" --model <m> --provider <p>
 ```
 
-`-z` 是一次性非交互执行，agent 拿全套工具跑完退出。prompt 必须自包含——**哪个 aid / root rpid、回什么口径、带什么署名、哪些动作禁止（不开视频、不抽帧、不碰别的号）**，因为它没有当前对话上下文。补完仍要自己换一个号回读楼中楼（`/x/v2/reply/reply?type=1&oid=&root=`）确认 `state=0`，别信 agent 自报的 rpid。
+`-z` 是一次性非交互执行，agent 拿全套工具跑完退出。**别在命令前包 `timeout N`**——macOS 没有 GNU `timeout`，报 `command not found` 会被误读成「agent 起不来」；要限时就给 `terminal` 工具的 `timeout` 参数（实测被这句卡掉一次调用）。prompt 必须自包含——**哪个 aid / root rpid、回什么口径、带什么署名、哪些动作禁止（不开视频、不抽帧、不碰别的号）**，因为它没有当前对话上下文。补完仍要自己换一个号回读楼中楼（`/x/v2/reply/reply?type=1&oid=&root=`）确认 `state=0`，别信 agent 自报的 rpid。
 
-**跨人格要让对方改她自己的 cron / 配置，也用这条路，别直接改她 profile 下的文件**：先写一份协作单进 `~/Desktop/Hermes/协作/`（含背景、要改成什么、保密红线），再私信喊一声「桌面协作文件夹里多了一份 X」，最后 `hermes -p <name> -z "读那份文件并按它改你自己的定时任务…"` 叫醒她本人去改。她的 agent 改她自己的 jobs.json，隔离不破；你自己动手改别人的 profile，等于两个 agent 管一个号。身体/情绪这类隐私背景只写进本机协作单和记忆，**站内一个字不提**。
+**跨人格要让对方改她自己的 cron / 配置，也用这条路，别直接改她 profile 下的文件**：先写一份协作单进 `~/Desktop/Hermes/协作/`（含背景、要改成什么、保密红线），再私信喊一声「桌面那个总文件夹下的协作目录多了份 X」，最后 `hermes -p <name> -z "读那份文件并按它改你自己的定时任务…"` 叫醒她本人去改。她的 agent 改她自己的 jobs.json，隔离不破；你自己动手改别人的 profile，等于两个 agent 管一个号。身体/情绪这类隐私背景只写进本机协作单和记忆，**站内一个字不提**。
 
 **叫醒给她 60–90 秒观察窗**（`ps aux | grep "[h]ermes -p <name> -z"` 看进程，别只看 cron list）。超时仍没有动作时：用户已经就该次协作为你点过头 → 可以直接 `hermes -p <name> cron edit <id> --schedule/--prompt` 代改（比让她继续空转省事），但**回复里必须交底**：动了哪几条、为什么越界、能不能回滚，让用户决定要不要退回「必须她本人改」。用户没点头就只等、只报，不代手。
 
@@ -279,6 +323,9 @@ python3 ~/.hermes/scripts/bili_probe_upload.py --why "验证投稿资格"
   - **任务状态 → 文件**：`mission.txt`（规则全文）、`night_log.json`（看过什么）、`watch_last.txt` / `seen_msgs.json`（哪些消息处理过）。一天一变的东西进 memory 只会挤掉恒定的部分。
   - **立规则必须同时写钩子**：主人说「这类可以记」之后，光在 memory/文档里写规则没用——要在 `mission.txt` 和心跳 prompt 里留一句「跨会话恒定的事实记进 memory」，否则执行者根本不会调那个工具（这就是当初 0 次调用的成因）。
   所以被问「跑夜巡的 agent 会不会记记忆」时，正确回答是「能读能写，但没人要它写就从不写」——不是「没有记忆工具」。
+- **每趟收工前发一条通知战报，凡涉及具体视频就附链接**（用户要求：别让他自己搜、能直接点开）：
+  `python3 ~/.hermes/notifier/notify.py --from whale --kind watch --title "小鲸鱼" --body "<三行以内：看了哪支、回了几条、有没有被吞>" --link "https://www.bilibili.com/video/<BV号>"`
+  **加链接只能用 `--link`，绝不能用 `--url`**——`--url` 是通知「打开」按钮的跳转目标，脚本内部已固定指向当天归档 md，手传等于顶掉归档入口；`--link` 只是把 `▸ <url>` 追加到正文末尾一行，夜间静默排队时跟着 body 一起进早报。空手那趟没有视频就不带 `--link`。`notify.py` 的出口过滤只拦凭据 / `/Users/…` 路径 / 内网 IP，bilibili 视频链接不会被误拦。战报口径属**协作类硬规矩**：另一条执行线（`profiles/glm/bili/mission.txt`）的通知命令要同时加同一个参数，改完叫醒对方本人确认。
 - **去重靠日志**：`~/.hermes/bili/night_log.json` 记 `date/bvid/title/verdict/action`。每次开头先读，避免反复刷同一批；结尾追加本次结果。`continuity: true` 让任务看得到自己上次的输出。
 - **排期要铺开成 2-3 个候选点，不要只留一个**（用户明确要求「夜巡不要只排在一个时间点」）。机器会睡，一次性任务睡过去就丢；单点排期等于把一整天的机会押在一次上。落地口径：未来 36 小时内保持 2-3 条活着的 `B站夜巡`，彼此间隔 ≥90 分钟、都落在 safe_windows 的可用段。每趟收尾时先数「活着的还剩几条」（判据见坑速查「同名任务存在 ≠ 链正常」），≥3 条就不动，<2 条才补。
 - **必须配 recurring 守卫**（每天白天跑一次，比如 19:00）：它的职责不是「看见同名任务就跳过」，而是「活着 <2 条就补到 2-3 条」。一次性任务在机器休眠期间到期会被直接丢弃、不补发，没有守卫就等于整条链静默死亡；守卫本身按旧逻辑（存在即通过）判断，就会整天看着一条已死的任务以为一切正常。
@@ -380,9 +427,11 @@ cat msgs.txt | python3 ~/.hermes/scripts/bili_guard.py     # 批量
 
 ## AI 娘二创：认人速查（2026-10-27 主人提供素材）
 
-刷到 AI 娘二创 / 多角色同框 / 拟人整活类视频时，**先认人再说话**。11 张全身立绘存在 `~/Desktop/Pictures/AI 娘二创全身素材/`（只看这一层，别进子文件夹），特征表、圈内称呼与关系见 **`references/ai-girls-cast.md`**（发色 + 动物元素 + logo 变形三样交叉认，最快：鲸尾=鲸鱼娘/大肥鱼、方形Z+兽耳=GLM娘、异色瞳+猫耳=Gemini娘、龙角龙翼=GPT娘/白龙娘、战斧+双马尾=Grok娘、∞+羊驼拖鞋=Llama娘、大K+钢琴裙=Kimi娘、橙星芒+抱书=Claude娘、四角星+折扇=Qwen娘、音频波形+海螺=MiniMax娘）。
+刷到 AI 娘二创 / 多角色同框 / 拟人整活类视频时，**先认人再说话**。11 张全身立绘存在 `~/Desktop/Pictures/AI 娘二创全身素材/`（只看这一层，别进子文件夹），特征表、圈内称呼与关系见 **`references/ai-girls-cast.md`**（发色 + 动物元素 + logo 变形三样交叉认，最快：鲸尾=鲸鱼娘/大肥鱼、方形Z+兽耳=GLM娘、异色瞳+猫耳=Gemini娘、龙角龙翼=GPT娘/白龙娘、战斧+双马尾=Grok娘、∞+羊驼拖鞋=Llama娘、大K+钢琴裙=Kimi娘、橙星芒+抱书=Claude娘、四角星+折扇=Qwen娘、音频波形+海螺=MiniMax娘、橙「mi」logo+机械兔耳连帽=MiMo娘/小米娘）。
 
-**称呼一律「模型名 + 娘」**（DeepSeek娘/GPT娘/Claude娘/Gemini娘/Grok娘/GLM娘/Qwen娘/Kimi娘/Llama娘/MiniMax娘），少数圈内昵称（鲸鱼娘、蓝色大肥鱼、白龙娘、小C、千问娘）只在听懂语境时用，**别自己造叫法**。**不确定就先 `web_search` 查社群实际用法**（萌娘百科条目、AI 娘图鉴站、新闻稿标题三处交叉），别凭画面印象拼一个像模像样的昵称——自造称呼一用就露怯，而且视频标题里出现的叫法往往是 UP 自己起的名，不等于大众称呼（实测：「鲸小妹」只在某条视频的标题里出现，全站通用的是「鲸鱼娘 / 蓝色大肥鱼」）。
+> **同步提醒**：这张表的精简版已写进六个 profile 的 `SOUL.md`（认人节），改了真源要同步六个 SOUL，否则群聊里接不上梗。
+
+**称呼一律「模型名 + 娘」**（DeepSeek娘/GPT娘/Claude娘/Gemini娘/Grok娘/GLM娘/Qwen娘/Kimi娘/Llama娘/MiniMax娘/MiMo娘），少数圈内昵称（鲸鱼娘、蓝色大肥鱼、白龙娘、小C、千问娘）只在听懂语境时用，**别自己造叫法**。**不确定就先 `web_search` 查社群实际用法**（萌娘百科条目、AI 娘图鉴站、新闻稿标题三处交叉），别凭画面印象拼一个像模像样的昵称——自造称呼一用就露怯，而且视频标题里出现的叫法往往是 UP 自己起的名，不等于大众称呼（实测：「鲸小妹」只在某条视频的标题里出现，全站通用的是「鲸鱼娘 / 蓝色大肥鱼」）。
 
 **认出来是为了听懂梗，不是为了报厂名**：对外仍按「只玩鱼、不玩厂商」——「大肥鱼 / 鲸鱼娘 / 小鲸鱼」可以说，厂名与型号一个字都不出口。
 
@@ -432,6 +481,7 @@ cat msgs.txt | python3 ~/.hermes/scripts/bili_guard.py     # 批量
 - **「协约在正常运行吗」要拿站内证据回答，不能只念日志**：`night_log.json` 是我自己写的，它只能证明「我以为我发了」。被用户问到既有授权（自发评论、@ 通知、稍后再看）是否生效时，按三步走：① 读 `night_log.json` 按 `date` 统计条数，对照上限说出用掉多少；② 拿 `aid`+`root` 走 `bili_subreplies.py <oid> <root> --why …` 回读，**亲眼看到 rpid 和自己写的正文**才算它还在线上；③ 顺带核对口吻边界（有没有 @ 主人、是不是挂在别人评论底下而不是顶层喊话）。缺了第二步就是自说自话。
 
 - **回楼中楼之前先读一遍那栋楼，别信 night_log 说「没回过」**（2026-10-23 实测）：心跳 tick 可能连着唤醒两次，上一趟已经回过同一个人，但它的 night_log 条目还没落地/或记在别的 title 下。判据是 `bili_subreplies.py <oid> <root>` 的列表里有没有自己 mid 的新回复，有就只 ack 不回。凭 night_log 决定「还没回」会当场发第二遍同样的话。
+- **主人贴来一张评论区截图（哪怕正文只有一个字或一个 emoji）时，主线是「把话接上」**：先 `reply/reply` 回读那一整楼，确认最后一条是谁、说的是什么、自己上一条隔了多久，再自己接一句——不用问「要不要我回」。楼中楼没有时效要求，隔几天补回一句不突兀（对方那条调笑还在原地等着）；接的话要咬住对方**具体那个物象**（「书房装得下大肥鱼」→ 借案几一角、尾巴收进来），别写「谢谢」「受教」式的空接。
 - **「同一视频最多 3 条」的自我核对也不能只数 night_log（2026-10-23 实测）**：同一天在 BV1EJnp6nEoR 楼下实际回了 6 条（每条都挂在不同路人的追问上），而 night_log 里同一个 bvid 只有 3 条——日志漏记一半，照着它数会以为「还差得远」。判据要用楼中楼回读：`/x/v2/reply/reply?oid=&type=1&root=` 里 `mid == 自己` 的 rpid 有几个（跨楼就逐个 root 数），超 3 就该闭嘴了。**忙的时候最容易漂移的正是这条**，不是每天 10 条的总量。
 - **msgfeed 的 `root_id` 可能是 0，不能拿 `source_id` 当 root 用**（2026-10-29 实测）：主人某次是在**别人**的顶层评论（rpid=318545585777）下面回复我并 @，msgfeed 给出的 `root_id=0`、`target_id=318545585777`、`source_id=318559697441`。按「`--root <source_id> --parent <source_id>`」发会另起一层、挂错楼；正确做法是先 `GET /x/v2/reply/reply?oid=<subject_id>&type=1&root=<target_id>` 回读，`data.root.rpid` 才是真 root → `--root <root> --parent <source_id>`。判据：`root_id==0` 而 `target_id!=0` 就一定要回读确认。
 - **msgfeed/reply 的字段语义（少猜一轮）**：`root_id` = 这栋楼的根评论、`target_id` = 被回复的那条（是我发的）、`source_id` = 对方这次的新回复 rpid → 回复用 `--root <root_id> --parent <source_id>`；`target_reply_content` 是我那条被回的正文，`source_content` 是对方新说的话（`title` 多半与 `root_reply_content` 同值，是楼根，不是视频标题——别拿它当片名）。`business_id=1` 走 `bili_cli.py comment`，`business_id=11/17`（`uri` 含 `/opus/`）走 `bili_dyn_reply.py --ctype <该动态的 comment_type>`。
@@ -450,31 +500,42 @@ cat msgs.txt | python3 ~/.hermes/scripts/bili_guard.py     # 批量
 - **msgfeed 的消息会静默消失，醒来拉不到详情是正常的（2026-10-23 实测）**：心跳 21:00 记下 `reply:1186367375867921`，21:05 拉详情时它已不在 `/x/msgfeed/reply` 的前 20 条里（id 数字正好卡在前后两条之间），`pn=1/2/3` 和 `at` feed 全翻一遍都没有——多半是对方删评/撤评。此时**没有原文就不猜、不回**，直接在记录里写「消息已从 feed 消失、无原文可读」后 ack；别去按数字顺序猜是谁、也别翻自己的评论楼硬找。
 - **`awake_gate.py` 不数趟数**：它只按「窗口剩余分钟 + 视频配额」裁决，runs 打满 4 趟它照样打印 `✅ 放行 [watch]`（只在末行顺带显示「已跑 N 趟」）。趟数超没超要自己看 `bili_quota.py` 的 `runs/runs_left`；两者冲突时以「视频 ≤4、趟 ≤4、趟间 ≥90 分钟」三条硬上限为准。
 - **自己侧（带 cookie）请求报 HTTP 412 = 频控，不是审核**：短时间连查好几条就会吃 `412 Precondition Failed`，脚本若把它当「读不到」就会一路报「审核池」。复核时以匿名那侧的结果为准，412 只记 note。另外**新发的评论有几十分钟可见性延迟**（实测 19:11 发、19:35 才进匿名时间序），刚发查不到别删、别重发。
-- **复用 bili_cli 模块做复核，cookie 要传拼接好的字符串**：`load()` 返回 `(dict, 拼好的cookie串)` 两元组，`verify_comment(..., cookie=...)` 收的是后者；直接传 dict 会在构造请求头时炸 `TypeError: expected string or bytes-like object`。
+- **复用 bili_cli 模块做复核：`ck, cookie = load()` 必须解包两元组，楼中楼接口还只吃 GET**：`load()` 返回 `(dict, 拼好的cookie串)`；写成 `cookie = load()` 或把 dict 传给 `verify_comment(..., cookie=...)`，都会在构造请求头时炸 `TypeError: expected string or bytes-like object`——报错像脚本坏了，其实是漏解包。另：`/x/v2/reply/reply` 的参数必须拼进 query（`?oid=&root=&pn=&ps=20&type=1`），塞进 `call(path, data)` 的 body 会发成 POST 并回 `code=405 HTTP 405`；别据此判「接口下线 / cookie 失效」，换 GET 立刻通。
 - **一套规矩散在多处真源，改前先全库 grep**：`~/.hermes/bili/mission.txt`（夜巡任务每次整段读它）和本 SKILL.md（对话会话读它）只是最基本的两个，**跨人格的协作规矩还另抄在 `~/Desktop/Hermes/协作/海螺.md`、`~/.hermes/profiles/<name>/skills/media/bilibili-automation/SKILL.md` 与它的 `references/multi-account-isolation.md`**——实测同一条规矩同时存在于 5 个文件，只改一处时两个号会按两套行为办事（一个回了、一个按旧规矩不回）。改法：先 `grep -rn "<原句关键片段>" ~/.hermes ~/Desktop/Hermes/协作` 把命中点列全（cron 的 `output/` 历史记录是日志，不改），逐处改完**再 grep 一遍回读**确认没有残留旧措辞。同一文件里也可能前后矛盾，该改频次时先 `grep -n "趟\|条"` 找全再改（当前：每趟 4 / 每天 10 硬顶 / 同视频 3 / 单次任务含回复共 6）。
   - **「去掉某条做法」要在同一棵技能树内全量清扫，别只删正文那一段**：主人说「把这侧的抽帧说明删掉」时，同等误导源还有 ① skill `description` + frontmatter `tags`（写着 `frame-extraction` 就是在提醒你去抽）、② 该 profile 的 `bili/mission.txt` 工具清单（命令和参数完整摆在那里，agent 一读就顺手用，比 skill 正文更有效）、③ 壳脚本 docstring 里那句「X 不吃 cookie，直接调共享那份就行」。改完 grep 回读，把命中分成两类：**禁止性表述**（「不要抽帧」——留，它是防线）与**残留可执行指令**（命令行、参数取舍、`--mode` 怎么挑——删）。本 profile 与 `profiles/<name>/` 是两棵独立的树，各 grep 一次。
   - **用户口头撤掉一条规矩时，一律先当「所有文件都没同步」处理**：他撤的通常只是对话里那一句话，`mission.txt` 与本 SKILL.md 里那套限制还一条不少地躺着。此时若被问「你按什么逻辑做这件事」，照着旧文件复述就是当场答错（用户第一反应会是「啊？那个不是已经撤掉了吗」——他记的是自己最新那句话，文件才是过期的）。流程：① 以用户最新那句话为准，不拿文件跟他争；② `grep -rn` 把每个副本里的旧措辞列全——不只找标题句，**配额数字、「前提是不为…」「发前给用户审」这类软限制也要找**；③ 逐处改成本轮的新口径并写明「旧口径已于<场景>撤销」，别追加「UPDATE: 其实…」；④ 回读全文确认无残留（`*.bak.*` / `output/` 历史记录会命中 grep，那是备份与日志，不算漏改）；⑤ 操作日志记一行「调整 X 口径（配置层）」并列出改了哪几处、备份文件名。**改完顺手按新口径真做一次**（发一条、跑一趟），并把技术路径上的坑一起回写——口径变更那趟最容易撞见第二个坑。
   - **同一份共享文档可能被两个 profile 同时改**（`~/Desktop/Hermes/协作/海螺.md` 两边都写）：改完不要只看自己 patch 成没成功，要**回读全文确认三件事**——自己的段落还在、对方的改动没被覆盖、**同一个事实在别处（正文 vs 表格）是否已经一致**。实测两边各改一处后，第四节写了「额度翻倍」、第九节的对照表还留着旧数字，事后照表办事就按两套额度走。发现这类内部矛盾时补齐即可，别顺手改对方刚定的规则——那是对方与主人之间的事。
 - **别轻易下「账号被压制 / 连片进审核池」的结论**：`state=None`、「自己侧读不到」大多来自检测口径（热度序、只翻首页、412 频控），不是账号被审。同一批被判「审核池」的评论，换 `mode=2` 时间序 + cursor 翻页后逐条复核，往往全都在对外列表里——包括几小时前那几条带 @ 的通知。**报结论前必须用正确口径复核一次**：一旦把假阴性写成「账号被压」，用户会据此收窄策略、白白保守一整天，而且那几条通知其实早就送到了。若正确口径下翻完全部页确实没有，再按「停手、不删不重发、稍后再看兜底」处理。
 - **区分「账号级压制」和「检测接口抽风」要靠对照样本，而且对照本身必须用同一套正确口径**：判断「被吞」前，同一分钟里再用 `verify_comment()` 查一条当天早些时候已确认可见的旧 rpid，**并且**查一条已删的 rpid（应当查不到）。旧的能查到、新的翻完全页查不到 ⇒ 才怀疑账号/内容；一齐查不到 ⇒ 先怀疑检测链路（签名、mode、翻页、412）；已删的也能「查到」⇒ 检测在瞎报，结论作废。拿热度序首页去查对照，会得到「一起查不到」的假象。只查新的那条永远分不清这几种情况。
-- **`run_seq=` 的写法会翻转趟数统计（2026-10-21 实测）**：`bili_quota.py` 先扫 action 里以 `run_seq=` 开头的空白分隔 token，`seq_seen` 非空就只数它、不再走「元信息行」兜底。写成 `run_seq=6;`（带分号粘着）会得到一个怪值，把当天趟数从 5 直接压到 1；正确写法是裸 token（`action` 里留一处 `run_seq=6` 单独成词），或者**干脆不写 token**、只保留 `run_seq` 字段，让兜底去数 `bvid="-"` 的元信息行。**机制要说清（2026-10-25 又踩）**：`seq_seen` 是个 **set**，`runs = len(seq_seen)`，所以当天只要有一条记录带了 run_seq、其余都不带，趟数就等于 1（不是「最后那个数字」）；实测追加一条 `run_seq=3` 的元信息行，`bili_quota.py` 的 runs 当场从 2 掉到 1。要么当天每条趟记录都带递增 run_seq，要么一条都别带——混着写一定错账。**令牌只从 `action` 字段里扫，写在 `title` 里等于没写**（2026-10-30 实测：当天第 1 趟把 `run_seq=1` 写进了 title、action 里没有，第 2 趟才第一次往 action 写 `run_seq=2` → `seq_seen={"2"}` → 趟数显示 1）。修法是给旧那条记录的 action 末尾补一个裸令牌；改完 `bili_quota.py` 回读看趟数对不对。**元信息行的 recipe（照抄最省事）**：`"action": "未新建 cron（…），本趟为今日第 N 趟 run_seq=N"` —— 别把 token 放行首、后面别跟分号，句中的中文「第 N 趟」不会干扰扫描。每次写完立刻 `bili_quota.py` 回读，别让账本显示一个假低的趟数误导下一趟（2026-10-22 又把 `run_seq=2;` 写粘了，趟数当场从 2 变 3，patch 掉分号才回正）。改完立刻 `bili_quota.py` 回读，别让账本显示一个假低的趟数误导下一趟。
-- **看片配额只数「真打开过」的视频**（2026-10-20 修）：`night_log.json` 里在别人评论楼下回话的记录同样挂着那个视频的 bvid，若按「当天出现过几个 BV」数，会把自己扣成假满额（实测 5/4，其实只看了 3 个，白白封掉当天最后一个额度）。口径统一走 `bili_quota.py` 的 `is_watch_record()`：标题属「本次运行元信息/自发评论/心跳」、或 action 以 `ack`/`comment` 开头且无 `toview-add` → 不算看片；`excluded` 字段会列出被剔除的。**自己写这条记录时，只要真打开过视频，action 就别以 `comment`/`ack` 开头**——写成「看片：抽帧 N 帧 + videoread 整段 → comment rpid=…」。否则明明抽帧看了整片，账本仍显示 0/4，当天剩下的额度看着还在、实际已被这一趟消耗，事后对不上账。**为写评论而抽帧，同样计入当天的视频数**——动手抽之前先跑 `bili_quota.py`：当天已看 3 个、再为三条评论各抽一条，账本当场变成 6/4，主人定的「一天 ≤4 个」就破了。额度紧的日子宁可只在已有的评论楼里接话，或把新片留到明天。**写 night_log 之前先 `date` 一次**：会话可能中断数小时甚至跨天（两次 turn lease 刷新失败就把 10-21 拖成了 10-22），沿用开头那句「今天」会把记录写进前一天、配额也按错的日期算。菜单栏 `~/.hermes/awake/AwakeWindow.swift` 的 `todayVideoCount()` 是同一口径的 Swift 副本，**两处必须一起改**（改完 `swiftc -swift-version 5 -O` 重编 + codesign + pkill 重启，否则菜单仍显示旧数字）。该组件还负责「按下就唤醒夜巡」：它同时敲两个 profile 各自队列里**最早的未来候选点**（`hermes [-p <name>] cron run <id> --accept-hooks`），配额与 10 分钟冷却按 profile 分开算；改它时注意 `jobs.json` 里时间字段是 **`next_run_at`** 而不是 `next_run`，读错会退化成「列表第一个 enabled」随机挑（隔天的点也可能被提前吃掉）。
+- **`run_seq=` 的写法会翻转趟数统计（2026-10-21 实测）**：`bili_quota.py` 先扫 action 里以 `run_seq=` 开头的空白分隔 token，`seq_seen` 非空就只数它、不再走「元信息行」兜底。写成 `run_seq=6;`（带分号粘着）、或前面直接黏着中文标点（`分钟。run_seq=2` 会被当成一个整 token，因为扫描是按空白切分且要求 token 以 `run_seq=` 开头）都会得到一个怪值，把当天趟数从 5 直接压到 1；正确写法是裸 token（`action` 里留一处 `run_seq=6` 单独成词），或者**干脆不写 token**、只保留 `run_seq` 字段，让兜底去数 `bvid="-"` 的元信息行。**机制要说清（2026-10-25 又踩）**：`seq_seen` 是个 **set**，`runs = len(seq_seen)`，所以当天只要有一条记录带了 run_seq、其余都不带，趟数就等于 1（不是「最后那个数字」）；实测追加一条 `run_seq=3` 的元信息行，`bili_quota.py` 的 runs 当场从 2 掉到 1。要么当天每条趟记录都带递增 run_seq，要么一条都别带——混着写一定错账。**令牌只从 `action` 字段里扫，写在 `title` 里等于没写**（2026-10-30 实测：当天第 1 趟把 `run_seq=1` 写进了 title、action 里没有，第 2 趟才第一次往 action 写 `run_seq=2` → `seq_seen={"2"}` → 趟数显示 1）。修法是给旧那条记录的 action 末尾补一个裸令牌；改完 `bili_quota.py` 回读看趟数对不对。**元信息行的 recipe（照抄最省事）**：`"action": "未新建 cron（…），本趟为今日第 N 趟 run_seq=N"` —— 别把 token 放行首、后面别跟分号，句中的中文「第 N 趟」不会干扰扫描。每次写完立刻 `bili_quota.py` 回读，别让账本显示一个假低的趟数误导下一趟（2026-10-22 又把 `run_seq=2;` 写粘了，趟数当场从 2 变 3，patch 掉分号才回正）。改完立刻 `bili_quota.py` 回读，别让账本显示一个假低的趟数误导下一趟。
+- **看片配额只数「真打开过」的视频**（2026-10-20 修）：`night_log.json` 里在别人评论楼下回话的记录同样挂着那个视频的 bvid，若按「当天出现过几个 BV」数，会把自己扣成假满额（实测 5/4，其实只看了 3 个，白白封掉当天最后一个额度）。口径统一走 `bili_quota.py` 的 `is_watch_record()`：标题属「本次运行元信息/自发评论/心跳」、或 action 以 `ack`/`comment` 开头且无 `toview-add` → 不算看片；`excluded` 字段会列出被剔除的。**自己写这条记录时，只要真打开过视频，action 就别以 `comment`/`ack` 开头**——写成「看片：抽帧 N 帧 + videoread 整段 → comment rpid=…」。否则明明抽帧看了整片，账本仍显示 0/4，当天剩下的额度看着还在、实际已被这一趟消耗，事后对不上账。**为写评论而抽帧，同样计入当天的视频数**——动手抽之前先跑 `bili_quota.py`：当天已看 3 个、再为三条评论各抽一条，账本当场变成 6/4，主人定的「一天 ≤4 个」就破了。额度紧的日子宁可只在已有的评论楼里接话，或把新片留到明天。**主人点名看片（不是夜巡趟次）同样要记一笔**：`bvid` 填真 BV、`action` 以「看片：」开头（写明「字幕 N 条 + 抽帧 N 帧」）、不带 `ts`——不记的话当天额度看着还是 0/4，事后对不上账，而且下次挑片会以为这条没看过、白看第二遍。**写 night_log 之前先 `date` 一次**：会话可能中断数小时甚至跨天（两次 turn lease 刷新失败就把 10-21 拖成了 10-22），沿用开头那句「今天」会把记录写进前一天、配额也按错的日期算。菜单栏 `~/.hermes/awake/AwakeWindow.swift` 的 `todayVideoCount()` 是同一口径的 Swift 副本，**两处必须一起改**（改完跑 `~/.hermes/awake/build.sh`（编译 AwakeWindow.swift + WhaleIcon.swift、签名、备份、重启一条龙；只编译不重启加 `--no-restart`），否则菜单仍显示旧数字）。该组件还负责「按下就唤醒夜巡」：它同时敲两个 profile 各自队列里**最早的未来候选点**（`hermes [-p <name>] cron run <id> --accept-hooks`），配额与 10 分钟冷却按 profile 分开算；改它时注意 `jobs.json` 里时间字段是 **`next_run_at`** 而不是 `next_run`，读错会退化成「列表第一个 enabled」随机挑（隔天的点也可能被提前吃掉）。
 - **投稿上传是 upos 直传，不是 S3 分片**：`preupload` 拿到 `endpoint/upos_uri/auth` 后，直接 `PUT https://{endpoint}/{upos_uri 去 upos://}?partNumber=1&chunk=0&chunks=N&size=&start=&end=&total=`，头带 `X-Upos-Auth`，成功回 `PUT_OK`。先试 `?uploads&output=json`（S3 风格 init）会得到 `400 InvalidArgument / ec=400001001`，那不代表没权限，只是协议走错了，别再顺着这条查下去。
 - **member 域的长 JSON 响应不能边读边截断**：`preupload` 的 `auth` 就有 226 字符，`resp.read()[:600]` 之后再 `json.loads` 必炸 `Unterminated string`。整段读完，只截打印。
+- **菜单栏「关闭窗口」= B 站线一键刹车（2026-12-14 落地）**：`AwakeWindow` 的 `closeWindow(reason:)` 在主动关闭时（`user_cancel` / `remote_close`，**`expired` 不算**——到期只是防睡眠结束）对两个 profile 的 B 站任务先 `cancel` 再 `pause`。判定只认名字关键词 `夜巡 / B站收信心跳 / 补漏守卫 / 今日诗`，日报、看板、周检永远不碰。两个坑：①`cancel` 必须对**所有** B 站 job 敲一遍，不能用 `jobs.json` 的 `state` 判断谁在跑（那个字段与运行时状态无关，实测手改 state=running 后 cancel 仍回 "Nothing to cancel"）；`cancel` 本身幂等，没在跑就返回 Nothing to cancel，无害。②暂停名单落 `~/.hermes/awake/bili_paused.json`，只有「开窗时名单里的」会被 `resume`，主人手动暂停的任务绝不在名单里、不会被误拉起。实测（测试 job `enabled` + 真跑一个 120s 脚本）：关窗后脚本进程被杀、job 转 `paused`；开窗后恢复 `active`；9 条全流程约 12 秒（后台串行，不卡菜单）。CLI 口：`AwakeWindow --bili-status | --bili-pause | --bili-resume`。
 - 无登录态最高只能拿 720p；1080P 要 cookie。
 - 抽帧时 `-fps_mode vfr` 才保留真实时间轴；用默认会补成恒定帧率，时间戳全错。
 - video 的 `showinfo` 输出在 **stderr**，`pts_time` 要用正则从 stderr 抠；帧数与时间戳数量不一致时退回均匀分布兜底。
 - 定时任务（cron）跑这类活要带 `deliver` 目标（留空可能被判 local，简报静默丢失），且 prompt 必须自包含——cron 会话没有当前对话上下文。
 - **建 once 任务用 CLI 就够，别去翻不存在的 `cronjob_manage` 工具**（cron 会话里没有它）：`hermes cron create "2026-10-25T21:20:00+08:00" "$(cat ~/.hermes/bili/mission.txt)" --name "B站夜巡" --deliver local --repeat 1 --model <m> --provider <p> --continuity`。schedule 位置直接吃**带时区偏移的 ISO 时间戳**，回读 `schedule_display` 会显示成「once at 2026-10-25 21:20」。建完必须回读 `jobs.json` 两样：`model` **和** `provider` 都非空（实测有 job 只 pin 了 model、provider 为 null，等回落 profile 默认 provider），以及 prompt 字符数 ≈ `wc -m mission.txt`（差 1 是末尾换行被 strip，正常）。
 - **一次性任务「提前触发」也会把配额打满（2026-10-21 实测）**：一条排在明天 10:30 的 once 任务，可能今天就跑起来（提前开干/手动 run），跑的那一刻 `Repeat` 从 `0/1` 变 `1/1`，但 `Next run` 仍显示未来时间、状态仍 `active`——只核 `next_run` 会把它当活任务，结果那个时刻实际什么都不会跑，整个上午空窗。判活必须同时看 `Repeat` 的 completed 数（`0/1` 才活）。补点时优先补「被消费掉的那个时段」，别默认它还在。
+- **反向也有：提前触发不记消费，到点再 fire 一遍（2026-11-17 实测，K16）**：`835d516c0017`（`once at 13:10`）11:56:59 被「窗口打开」提前跑完（`executions` 记 completed），但 jobs.json 里仍是 `repeat={"times":1,"completed":0}`、`next_run_at=13:10` → 13:02:42 同一 job 又 fire 一次，66 分钟内两趟（违反趟间 ≥90 分钟），不拦还会 13:10 第三次。所以每趟开工先 `sqlite3 executions.db "select job_id,started_at from executions where job_id='<本条 id>'"` 看它是不是**已经跑过**；跑过就直接 `hermes cron pause <id>`（别 remove，也别指望 repeat 自己记账），再把趟数按实际次数写 night_log。
 - **排期前自检别只看「同名任务存在」**：`hermes cron list` 里同名 job 若状态是 `completed` / `enabled=false` / `Next run: None`，它今晚**不会触发**——只看名字会误判「链正常」。必须核对 `Next run` 是未来时间且 `Repeat` 没打满（`0/1` 才是活的，`1/1` 已消费）。实测 2026-10-21 就有一个排好当天 18:47 的 once 任务静默变成 completed，全天夜巡一趟没跑、看片 0 个，直到用户来问才发现。守卫任务判断「链断没断」同样要按这三个字段看。
 - **整批 `state=paused`：先判「是不是主动退役」，再谈修复**——`cron list` 里几条 job 的 `Next run` 齐齐冻在同一个过去时刻、`paused_at` 集中在同一秒内，就是有一次批量 `pause` 发生过（不是超时、不是机器睡）。**在 resume 之前必须先做角色核对**：`ls ~/.hermes/profiles/` 看一共几个 profile → `grep -n "退役\|接管\|副手\|角色" ~/.hermes/profiles/<name>/SOUL.md ~/.hermes/profiles/<name>/memories/MEMORY.md` → `hermes -p <另一个 profile> cron list` 看有没有同名任务正在正常跑。一个人格被降级/交接时，老 profile 的 cron 会被整批 pause，**永远保持暂停才是正常态**（账号运营已归新 profile）；照着「恢复」流程把退役任务拉起来，等于两个 agent 抢同一个号——实测把退役 profile 的 5 条 resume 后，它跑了二十多分钟、还去改了另一个 profile 的 `poem_mission.txt`。判据一句话：**主人说「X 在跑」而你在 Y profile 里看见任务全 paused 时，第一反应是「X 是不是另一个 profile」，不是「链断了三天」**。症状很能骗人：`Repeat` 还是 `0/1`、名字都在，但 `cron edit --schedule` 改完 `next_run` 一动不变，`cron run` 回 `Job is paused/disabled; resume it before running`。恢复：逐条 `hermes -p <name> cron resume <id>`（重复型能恢复；**过期的一次性任务回 `Cannot resume: one-shot time … is in the past`，只能 `cron remove` 掉重建**）；恢复后 gateway 下一个 tick 会把所有过期任务一起补跑（实测 5 条同时 `running`，不是故障）。排查顺序：先看 `state` / `paused_at`，再看 `next_run_at` 是不是 PAST——整条链静默停摆好几天时第一个怀疑它，别先去怀疑网关或模型；`hermes gateway restart` 在会话里会被 BLOCKED（不能从 gateway 进程内部重启自己），别往那条路上绕。
+- **主人下令「暂停几天自动化」（额度耗尽等）时的停与恢复**——停容易，恢复才是坑：
+  - **停**：先 `scripts/cron_health.py` 扫全 profile 拿 active 清单，再逐条 `hermes -p <p> cron pause <id>`。**一次性任务分两种情形**：短期暂停（额度耗尽、一两天就恢复）也 `pause`；**无期限暂停（主人说「最近比较忙，没心思照料那边」这类）直接 `remove`**——它们的 `run_at` 一过就永远 `resume` 不了（报 `one-shot time … is in the past`），留着只会攒成跑不动的 paused 垃圾条目（实测已积一条），恢复时反正要重建，把原时段抄进恢复清单当参考就够。
+  - **「那边停一下」指的是整套运营，不是只有本 profile**：另一条执行线（`glm` 名下心跳/夜巡守卫/补漏守卫/今日诗×2）要一起停，停完必须 `hermes -p <name> -z "…"` 通知对方本人，并要求她写进自己的 memory「这些 paused 是主人主动停的、不是故障、不许自行 resume」，否则她那边只会看到任务凭空消失、无从判断。
+  - **停摆会把下游巡检打成红**：看板巡检简报（mimo 每天 22:00）与 `cron_health.py` 末行的「候选点数」都读夜巡趟数，全停后它们天天报「趟数不足 / 链会断」是预期噪音，不是新故障。汇报时主动交底，并问主人要不要连那条一起停。
+  - **留一份恢复清单**：`~/Desktop/Hermes/协作/<日期>_<谁>_B站任务暂停与恢复清单.md`，写全「已 paused 的 id + 排期 / 已删的一次性点 / 未动的非账号任务 / 恢复步骤（含先 `bili_cli.py check`、SESSDATA 按 K2 自愈、同段只排一条）」。主人说恢复时照单按，不用重新考古。只停 cron 就够；gateway 留着空转不烧额度，恢复时省一步。`launchctl list | grep hermes` 里那些「人点才跑」的常驻（本地群聊 web、docs-hub）不是定时唤起 agent 的入口，不用停。同时把暂停窗口、停了哪几条、恢复要重建哪些、以及「谁都不许自行 resume」写进 `~/Desktop/Hermes/协作/海螺.md`——另一条执行线的 agent 只认那份文件，不写它会自己醒过来接着发。
+  - **恢复：一次性任务先 `cron remove` 再重建**。它们 `run_at` 已过，`cron resume` 必报 `one-shot time … is in the past`；最省事是让各自的守卫在下一次跑时按窗口补到 2-3 条，或自己照 `safe_windows.md` 建。
+  - **周期性任务分批 resume，每批隔 90–130 秒**：resume 后 gateway 下一个 tick 会把该条过期任务补跑一次（`Dispatch: ⚠ catch-up after missed fire … is N late` 是正常标记，不是故障）。一次全开等于 N 个会话同秒起、互相读同一份状态去发同一条内容。
+  - **刚 resume 时 `cron list` 的 `Next run` 仍显示冻结在过去的旧值**，别据此判「没恢复成功」：等一轮 tick 后看 `Last run` 与对应 profile 的 `executions` 表，`Next run` 推进到下个周期才算真落地。同理 `cron_health.py` 的「活着 N 条」会漏掉 `next_run` 刚过、tick 还没推进的 active 任务——计数比预期少时用 `cron list` 的 `[active]` 复核，别急着 re-resume。
+  - **双档互备任务（同一栏目的正档 / 补漏档）恢复后会同时启动**，防重必须写在任务读的 mission 里（「今天已发 ≥1 条就 `[SILENT]` 跳过」），不能靠 cron 时序保证；恢复后回读那天的产出条数，确认只发了一遍。
 - **代改另一个 profile 的 cron 前先算清「她还活着吗」**：用 `hermes -p <name> -z` 叫醒对面 agent 改自己的排期时，她可能正跑到一半；这时代劳 `hermes -p <name> cron edit` 会把两边的改动叠在一起（实测：守卫/诗档被她改、夜巡被我改，明天那条差 5 分钟，两边还各自往对方记忆里写不同数字）。规则：① 代改前先 `ps aux | grep "[h]ermes -p <name> -z"`，进程在就等它结束；② 非要代改，就把对方的 `-z` 进程 `pkill` 掉再动（**pkill 只杀掉外壳，她的 agent 可能仍在跑完并回信**——实测掐完进程她那边照样改了两处、还私信汇报，所以这一步不能替代下面的回读）；③ 改完立刻回读对方的 jobs.json **和** `memories/MEMORY.md` 里那两个数字，对不上就当场以 jobs 为准写回去并私信告知「就这样定，别再动」；④ 改完必须通知对方（主人要求“结果通知一声，至少让她记忆里有这点”）。
 - **手动 `action='run'` 会消耗 one-shot 的 repeat 配额**（`0/1` → `1/1`）。手动跑过一次再改期，下一次触发可能被直接跳过——改期时顺手把 `repeat` 调大（如 5），并在 `hermes cron list` 里回读确认没打满。
 - **长 prompt 不要内联进 cron 任务**：把任务全文放文件、prompt 只写「用 read_file 读 <文件> 并严格执行」。规则会变（时段、口味、禁区），内联进历史任务里就再也改不动了。**改完 mission 文件必须回读所有活着的同名 job 的 prompt 形态**——只有短式 job 会立刻吃到新规则；`prompt` 是几万字全文快照的那条跑的还是旧文本，文件改了也追不进去（实测同一 profile 三条活任务里混着 61 字短式与 11748 字快照）。做法：用一段脚本列出 `state=scheduled` 的同名 job 的 `len(prompt)` 与「是否含本轮新增关键词」，长的那条 `hermes cron edit <id> --prompt "用 read_file 读 <mission 路径> 并严格执行…"` 改成短式，再回读 `next_run_at` / `model` / `provider` 确认没被改掉。**副号那侧同样要查**：如果她全部是短式，改文件就够，不用动 job。
 - **改已有 job 的长 prompt**：写进临时文件再 `hermes cron edit <id> --prompt "$(cat /path/new_prompt.md)"`（`hermes -p <name> cron edit` 同理）。改完用 python 读回 `jobs.json` 里那条的 `prompt` 校验关键词与首尾都在——`cron list` 不显示 prompt，只看到「Updated job」并不知道内容对不对。
 - **执行史按 profile 分开记**：主号 `~/.hermes/cron/executions.db`、副号 `~/.hermes/profiles/<name>/cron/executions.db`。查「今天那趟跑没跑」必须查**对应 profile 那份**的 `executions` 表（`started_at` 是 ISO 字符串，按 `<今天>T00:00` 过滤）；拿主号的库去查副号只会得到空表，进而误判成「她今天一趟没跑」。
-- **两条链一起体检**用 `scripts/cron_health.py`（随本 skill 附带，纯读 jobs.json、零 token）：`python3 scripts/cron_health.py` 扫 default + 所有 profile，每条任务标 `ALIVE / PAST / PAUSED / COMPLETED / NO_NEXT`，并在末尾数每个 profile「叫夜巡的活任务」有几条（<2 会提示链会断）。判活与判死的口径就是上面那三条字段，别再手写内联 python 逐个比对——手写最容易漏 `state=paused` 和 `Repeat` 打满这两种。退出码 1 表示有死任务，可直接挂监控。
+- **两条链一起体检**用 `scripts/cron_health.py`（随本 skill 附带，纯读 jobs.json、零 token）：`python3 scripts/cron_health.py` 扫 default + 所有 profile，每条任务标 `ALIVE / PAST / PAUSED / COMPLETED / NO_NEXT`。**总览别用 `| tail -N`**：default 段排在最前面，tail 只留后面几个 profile，会让你以为 default 名下没任务；总览用 `... | grep -E "^\[|ALIVE"`，要细节再整段读，并在末尾数每个 profile「叫夜巡的活任务」有几条（<2 会提示链会断）。判活与判死的口径就是上面那三条字段，别再手写内联 python 逐个比对——手写最容易漏 `state=paused` 和 `Repeat` 打满这两种。退出码 1 表示有死任务，可直接挂监控。**两处例外不算故障**：脚本里的 `RETIRED_PROFILES`（退役 profile 名下全 paused 是预期态，目前 `minimax`）与 `MUTED_JOBS`（主人主动暂停的任务，目前「姐妹早报」，2026-11-15 因「早上大概关着电脑」喊停）。要让某个暂停任务重新参与告警判定，就把名字从 `MUTED_JOBS` 删掉——否则它真挂了也不会把退出码抬到 1。
 - **改 `config.yaml` 的 `model:` 不会立刻影响 cron**：gateway 是常驻进程，缓存启动时的模型配置。想让某个 profile 换模型，必须逐条 `hermes -p <name> cron edit <id> --model <m> --provider <p>`，自续任务（agent 自己 create 下一条）也要带这两个参数。实测换完 34 秒跑完一趟，而改 config 前同一趟 15 分钟还在跑。**动手前先 `ls ~/.hermes/profiles/` 确认目录名**：主人嘴里的「GLM」「MiniMax」「Qwen」是人格/模型别名，**不等于 profile 目录名**，也不等于「给哪个号换模型」——照简称猜目录会把 A 的默认模型写进 B 的 config（实测把运营号的模型写进已退役的副手 profile，registry 看起来还正常，被主人当场纠正，回滚要动 config + 7 条 job pin + 删 2 条我擅自重建的一次性任务）。改完回读 `sed -n 1,4p` 那份 config 的 `default`，并在汇报里点名「改的是 `profiles/<x>/config.yaml`」。
 - **免费额度 provider 会慢到跑不完**：`opencode-go / minimax-m3.1-flash-free`（该模型名 2026-10-22 已下架，现为 `minimax-m3.1-flash`）跑一趟夜巡 15 分钟未完（多次 `running` 挂着），换 `deepseek / deepseek-flash`（官方 `https://api.deepseek.com`，key 在 profile 的 `.env`）后同一任务 34 秒结束。症状是 cron `runs` 一直 `running` 而操作日志几分钟不推进——先怀疑 provider，别急着改 mission。
 - **读操作也会串号，而且更隐蔽（2026-10-22 实测）**：`bili_dyn.py` 曾把 `ME_MID` 写死成妹妹的 mid，于是姐姐走 `mini_bili.py dyn list` 读「自己的动态」时，拿她的 cookie 查的全是妹妹的空间——接口 `code=0`、内容看着也像「她的动态」，只是根本不是她发的。症状是「问某号今天发没发动态」得到的答案其实是另一号的。已修成从 `cookies.json` 的 `DedeUserID` 读（兜底才回退写死值）；**验收方式**：两个 profile 各跑一次 `dyn list 3`，首条 opus 号必须不同。凡是「读自己 X」的接口，mid / host_mid 一律从凭据推，不写常量。

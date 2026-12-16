@@ -7,10 +7,12 @@
 
 **能登录的、能定位到真人的、能还原对话的 —— 全红。** 内容哪怕只满足「账号 id + 时间 + 行为」三件套中的两件，也按红处理。
 
-- 凭据本体：`.env`、`auth.json`、一切 `cookies*.json`（SESSDATA 等全量登录态）、浏览器 profile（抓 cookie 用的真实登录态）
+- 凭据本体：`.env`（及 `.env.bak-*`）、`auth.json`、一切 `cookies*.json`（SESSDATA 等全量登录态）、浏览器 profile（抓 cookie 用的真实登录态）、各 profile 的 `.env`/`auth.json`、通讯通道配对信息（`channel_directory.json`、`bot_relay/`、`platforms/`、`weixin/`、`pairing/`）、微信工具凭据（如 `wechat-bot/guest.cred`）
 - 登录态抽取工具：本仓库**不收录**任何「从浏览器抽 cookie」的脚本——那等于教人怎么抽自己浏览器的 cookie，按部署定位自定
 - 行为与身份：会话记录、运行日志、memory（**作息/课表/健康/身份信息密度最高的文件**）、B站互动流水（night_log / 操作日志：逐条评论+账号 id+行为规律 = 账号画像）、聊天记录、含账号 id 的协作文档、真实作息表
-- 版权不明的第三方素材
+- 通知与日报运行数据：`~/.hermes/notifier/archive/*.jsonl`、`feedback.jsonl`、`state.json`、`pending.jsonl`；日报/巡检归档（`协作/通知/`、`协作/小鲸鱼日报/`、`协作/看板简报/`）——可能含未公开的标题/正文/点击记录
+- TTS 参考音频与训练素材（`tts候选/`、参考人的录音）、本地模型文件
+- 版权不明的第三方素材（AI 娘立绘、视频素材等）
 
 ## 黄区 🟡 —— 必须过脱敏流水线
 
@@ -27,7 +29,9 @@
 
 ## 绿区 🟢 —— 直接进
 
-配置样例（**验证过零密钥形态**——秘密全在 env/cookie，架构本身「凭据不进代码」）、工具链脚本（凭据一律外读）、人格模板、群聊/驾驶舱源码（配假数据样例）、协议与文档。
+配置样例（**验证过零密钥形态**——秘密全在 env/cookie，架构本身「凭据不进代码」）、工具链脚本（凭据一律外读）、人格模板、群聊/驾驶舱/通知器/守护件源码（配假数据样例）、协议与文档。
+
+**新模块脱敏要点（本仓库已按此处理）**：`notifier/` 里的 bundle id 前缀、app 名、`~/Desktop/Hermes/协作/通知` 路径；`guardian/AwakeWindow.swift` 的 `/Users/<name>` → `NSHomeDirectory()`、通知名里的个人前缀 → 通用前缀；`scripts/memory_watch.py` 的 owner mid / 微信 target → 环境变量；`scripts/tts_local_qwen3.py` 的 tts-lab / 模型路径 → 环境变量；`skills/` 新技能里的绝对路径 → `~`。部署路径从 `~/Desktop/协作` 迁到 `~/Desktop/Hermes/协作` 后，扫描器要同时匹配新旧两种前缀。
 
 ## 决策口诀（拿到任何文件按序问）
 
